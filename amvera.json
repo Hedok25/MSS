@@ -1,0 +1,33 @@
+{
+  "version": "1.0",
+  "type": "nodejs",
+  "platform": "nodejs20",
+  "name": "mp-service",
+  "description": "Marketplace analytics platform (WB / Ozon / Yandex)",
+  "command": "node dist/index.js",
+  "build": {
+    "type": "custom",
+    "commands": [
+      "npm ci --ignore-scripts",
+      "npm run build:all"
+    ]
+  },
+  "volumes": {
+    "/data/mp-service": {}
+  },
+  "port": 3000,
+  "env": {
+    "NODE_ENV": "production",
+    "PORT": 3000
+  },
+  "resources": {
+    "cpu": 1,
+    "memory": 1536,
+    "disk": 5120
+  },
+  "healthcheck": {
+    "path": "/api/v1/health",
+    "port": 3000,
+    "interval": 30
+  }
+}

@@ -1,0 +1,195 @@
+/**
+ * mp-service — process entry point.
+ *
+ * Initialisation order (matches the spec):
+ *   1. Config & Logger (already imported as side effects)
+ *   2. Postgres migrations
+ *   3. Decrypt secrets + bootstrap OWNER admin
+ *   4. SQLite full refresh
+ *   5. Replication service start
+ *   6. Scheduler start (loads cron rows from DB)
+ *   7. Worker pool start + register all task handlers
+ *   8. Fastify start (incl. static SPA serve)
+ *
+ * Graceful shutdown (SIGINT / SIGTERM):
+ *   1. Stop Fastify (no new HTTP)
+ *   2. Stop Scheduler
+ *   3. Stop WorkerPool (drain current jobs)
+ *   4. Stop Replication service
+ *   5. Close DB connections
+ *   6. Exit
+ */
+import { config } from './config/index.js';
+import { logger, moduleLogger } from './core/logger/index.js';
+import { postgres } from './database/PostgresManager.js';
+import { sqliteReplicas } from './database/SqliteReplicaManager.js';
+import { tableRegistry } from './core/TableRegistryService.js';
+import { replicationService } from './replication/ReplicationService.js';
+import { schedulerService } from './core/scheduler/SchedulerService.js';
+import { workerPool } from './core/queue/WorkerPool.js';
+import { registerTasks } from './core/queue/TaskRegistry.js';
+import { queueService } from './core/queue/QueueService.js';
+import { mpCredentialsLoader } from './api/mp/MpCredentialsLoader.js';
+import { googleSheetsService } from './core/google/GoogleSheetsService.js';
+import { setHealthState } from './api/health/routes.js';
+import { createApp } from './api/gateway/createApp.js';
+import { metricsRoutes } from './api/metrics/routes.js';
+import { crudRoutes } from './api/crud/BaseCrudController.js';
+import { sellerRoutes } from './api/seller/routes.js';
+import { adminUsersRoutes } from './api/admin/usersRoutes.js';
+import { adminSchedulesRoutes } from './api/admin/schedulesRoutes.js';
+import { replicationLag, queueDepth } from './core/metrics/index.js';
+
+const log = moduleLogger('index');
+
+async function applyMigrations(): Promise<void> {
+  // Inline migrate.ts without spawning a subprocess — keeps everything in one
+  // process so Amvera's single-container model works.
+  const { readdir, readFile } = await import('node:fs/promises');
+  const { join, dirname } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const __dirname = dirname(fileURLToPath(import.meta.url));
+  const dir = join(__dirname, 'database', 'migrations');
+
+  await postgres.query(`
+    CREATE TABLE IF NOT EXISTS migrations (
+      id          SERIAL PRIMARY KEY,
+      name        TEXT NOT NULL UNIQUE,
+      applied_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+  `);
+  const applied = new Set(
+    (await postgres.many<{ name: string }>('SELECT name FROM migrations')).map((r) => r.name),
+  );
+  const files = (await readdir(dir)).filter((f) => f.endsWith('.sql')).sort();
+  for (const file of files) {
+    if (applied.has(file)) continue;
+    const sql = await readFile(join(dir, file), 'utf8');
+    await postgres.transaction(async (client) => {
+      await client.query(sql);
+      await client.query('INSERT INTO migrations (name) VALUES ($1)', [file]);
+    });
+    log.info({ file }, 'applied migration');
+  }
+}
+
+async function bootstrapAdmin(): Promise<void> {
+  const { authService } = await import('./security/AuthService.js');
+  const { cryptoService } = await import('./security/CryptoService.js');
+  const { MARKETPLACES } = await import('./config/index.js');
+
+  const row = await postgres.one<{ cnt: string }>('SELECT count(*)::text AS cnt FROM users');
+  if (Number(row?.cnt ?? 0) === 0) {
+    log.info('no users found — bootstrapping OWNER from env');
+    await authService.registerUser(config.ADMIN_EMAIL, config.ADMIN_PASSWORD, 'OWNER');
+  }
+
+  // Migrate env creds into encrypted_secrets when missing.
+  const map: Array<{ key: string; value: string }> = [
+    { key: 'wb:token', value: config.WB_API_TOKEN },
+    { key: 'ozon:client_id', value: config.OZON_CLIENT_ID },
+    { key: 'ozon:api_key', value: config.OZON_API_KEY },
+    { key: 'yandex:campaign_id', value: config.YANDEX_CAMPAIGN_ID },
+    { key: 'yandex:token', value: config.YANDEX_TOKEN },
+  ];
+  for (const { key, value } of map) {
+    if (!value) continue;
+    const existing = await cryptoService.load(key);
+    if (existing === null) await cryptoService.store(key, value);
+  }
+  void MARKETPLACES;
+}
+
+async function main(): Promise<void> {
+  log.info({ env: config.NODE_ENV, port: config.PORT }, 'mp-service starting');
+
+  // 2. Migrations
+  await applyMigrations();
+
+  // 3. Secrets + admin
+  await bootstrapAdmin();
+  await mpCredentialsLoader.load();
+  await googleSheetsService.init();
+
+  // Load registry (used by CRUD controller + adapters).
+  await tableRegistry.load();
+
+  // 4. SQLite full refresh
+  sqliteReplicas.openAll();
+  await replicationService.fullRefresh();
+
+  // 5. Replication start
+  replicationService.start();
+
+  // 6. Scheduler start
+  schedulerService.start();
+  // Periodic stuck-job release + metrics refresh (every minute).
+  setInterval(() => {
+    void queueService.releaseStuckTasks().catch(() => undefined);
+    void refreshMetrics().catch(() => undefined);
+  }, 60_000).unref();
+
+  // 7. Worker pool + task registration
+  registerTasks();
+  workerPool.start();
+
+  // 8. Fastify
+  const app = await createApp({
+    // health & auth routes are registered inside createApp; here we only add
+    // the domain modules.
+    routePlugins: [
+      metricsRoutes,
+      crudRoutes,
+      sellerRoutes,
+      adminUsersRoutes,
+      adminSchedulesRoutes,
+    ],
+  });
+  setHealthState({
+    replication: { running: true, lag: 0 },
+    scheduler: { running: true },
+    workerPool: workerPool.stats(),
+  });
+
+  await app.listen({ host: config.HOST, port: config.PORT });
+  log.info({ url: `http://${config.HOST}:${config.PORT}` }, 'fastify listening');
+
+  // Graceful shutdown
+  const shutdown = async (signal: string) => {
+    log.info({ signal }, 'shutdown initiated');
+    try {
+      setHealthState({
+        replication: { running: false, lag: 0 },
+        scheduler: { running: false },
+        workerPool: { running: false, idle: 0, pending: 0 },
+      });
+      await app.close();             // 1. stop HTTP
+      schedulerService.stop();       // 2. stop scheduler (sync)
+      await workerPool.stop();       // 3. drain workers
+      await replicationService.stop(); // 4. drain outbox
+      await postgres.end();          // 5. close PG
+      await sqliteReplicas.closeAll(); // close SQLite
+      log.info('shutdown complete');
+      process.exit(0);
+    } catch (err) {
+      log.error({ err }, 'shutdown error');
+      process.exit(1);
+    }
+  };
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+}
+
+async function refreshMetrics(): Promise<void> {
+  const stats = await queueService.stats();
+  queueDepth.set({ status: 'PENDING' }, stats.pending);
+  queueDepth.set({ status: 'RUNNING' }, stats.running);
+  queueDepth.set({ status: 'FAILED' }, stats.failed);
+  queueDepth.set({ status: 'DONE' }, stats.done);
+  replicationLag.set(replicationService.getLag());
+}
+
+main().catch((err) => {
+  logger.fatal({ err }, 'fatal startup error');
+  process.exit(1);
+});

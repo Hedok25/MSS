@@ -1,0 +1,28 @@
+# Node
+node_modules/
+dist/
+*.log
+
+# Frontend build
+src/frontend/dist/
+src/frontend/node_modules/
+
+# Local env / secrets
+.env
+.env.*
+!.env.example
+
+# SQLite replicas & backups (runtime)
+*.sqlite
+*.sqlite-*
+data/
+backups/
+
+# Google key
+google-service-account.json
+service-account.json
+
+# Editor / OS
+.idea/
+.vscode/
+.DS_Store
