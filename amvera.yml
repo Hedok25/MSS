@@ -1,0 +1,19 @@
+meta:
+  environment: nodejs
+  toolchain:
+    name: npm
+    version: "20"
+build:
+  skip: false
+  additionalCommands: npm run build
+  artifacts:
+    "*": /
+run:
+  scriptName: dist/index.js
+  scriptArguments: null
+  nodeArguments: null
+  command: null
+  persistenceMount: /data
+  containerPort: "80"
+  singleton: false
+  zeroDowntime: true
