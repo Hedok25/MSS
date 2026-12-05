@@ -38,16 +38,26 @@ export type SqliteDb = Database.Database;
 export class SqliteReplicaManager {
   private readonly handles = new Map<ReplicaKey, SqliteDb>();
 
-  constructor() {
-    const dir = config.SQLITE_DIR;
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  }
+  // Directory creation is deferred to openAll() so a bad SQLITE_DIR or a
+  // read-only filesystem surfaces as a catchable startup error (and the process
+  // enters degraded mode) instead of crashing at module-import time.
 
   /**
    * Open (or re-open) all replicas as read-only. Used at boot, and may be
    * called again after a full refresh.
    */
   openAll(): void {
+    const dir = config.SQLITE_DIR;
+    if (!existsSync(dir)) {
+      try {
+        mkdirSync(dir, { recursive: true });
+        log.info({ dir }, 'sqlite dir created');
+      } catch (err) {
+        // Wrap so the startup handler maps it to a clear code/hint and the
+        // process enters degraded mode instead of crashing.
+        throw new Error(`cannot create SQLITE_DIR "${dir}": ${(err as Error).message}`);
+      }
+    }
     for (const [key, file] of Object.entries(FILE_NAMES) as [ReplicaKey, string][]) {
       this.openOne(key, file);
     }
@@ -63,9 +73,19 @@ export class SqliteReplicaManager {
       }
     }
     const path = join(config.SQLITE_DIR, file);
+    // First boot: the replica file doesn't exist yet. A read-only open CANNOT
+    // create a file (it raises SQLITE_CANTOPEN), so we skip it here — the
+    // ReplicationService creates the file via a writable connection during
+    // fullRefresh, and the read-only handle is opened lazily by get() once the
+    // file appears.
+    if (!existsSync(path)) {
+      log.info({ key, path }, 'sqlite replica not present yet — will be created by replication');
+      this.handles.delete(key);
+      return;
+    }
     const db = new Database(path, {
       readonly: true,
-      fileMustExist: false, // first boot: file doesn't exist yet — created by ReplicationService
+      fileMustExist: true,
     });
     db.pragma('journal_mode = WAL');
     db.pragma('synchronous = NORMAL');
@@ -76,11 +96,17 @@ export class SqliteReplicaManager {
 
   /** Get the read-only handle for a replica. */
   get(key: ReplicaKey): SqliteDb {
-    const db = this.handles.get(key);
+    let db = this.handles.get(key);
     if (!db) {
       // Lazily open if missing (e.g. file was created after boot by a refresh).
       this.openOne(key, FILE_NAMES[key]);
-      return this.handles.get(key)!;
+      db = this.handles.get(key);
+    }
+    if (!db) {
+      throw new Error(
+        `sqlite replica "${key}" is not available — file not created yet or open failed ` +
+          `(check SQLITE_DIR="${config.SQLITE_DIR}" and that replication has run)`,
+      );
     }
     return db;
   }

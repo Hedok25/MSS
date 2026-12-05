@@ -1,5 +1,5 @@
 {
-  "name": "mp-service",
+  "name": "mss",
   "version": "1.0.0",
   "private": true,
   "description": "Marketplace analytics platform: modular monolith (WB / Ozon / Yandex) + Postgres Primary + SQLite Read-Replicas + React Admin Panel",

@@ -1,10 +1,12 @@
 module.exports = {
   apps: [
     {
-      name: 'mp-service',
+      name: 'mss',
       script: 'dist/index.js',
       instances: 1,
       exec_mode: 'fork',
+      // Suppress the `punycode` DEP0040 deprecation noise from transitive deps.
+      node_args: '--no-deprecation',
       cwd: __dirname,
       max_memory_restart: '1500M',
       env: {

@@ -7,7 +7,7 @@
  *    is bounced to /login.
  */
 import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from 'axios';
-import { useAuth } from '../store/auth';
+import { useAuth } from '../store/auth.js';
 
 const api: AxiosInstance = axios.create({
   baseURL: '/api/v1',

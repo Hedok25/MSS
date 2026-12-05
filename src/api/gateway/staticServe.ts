@@ -22,7 +22,7 @@ export async function registerStatic(app: FastifyInstance): Promise<void> {
     log.warn({ distDir }, 'frontend bundle missing — API-only mode');
     // Minimal root so GET / returns something sensible instead of 404.
     app.get('/', async (_req: FastifyRequest, reply: FastifyReply) => {
-      reply.type('text/plain').send('mp-service API — frontend bundle not built. See /api/v1/docs');
+      reply.type('text/plain').send('mss API — frontend bundle not built. See /api/v1/docs');
     });
     return;
   }
@@ -37,18 +37,9 @@ export async function registerStatic(app: FastifyInstance): Promise<void> {
     decorateReply: true,
   });
 
-  // SPA fallback — must run AFTER plugin registration.
-  app.setNotFoundHandler((req: FastifyRequest, reply: FastifyReply) => {
-    const url = req.url.split('?')[0] ?? '';
-    if (url.startsWith('/api/')) {
-      return reply.code(404).send({ error: 'not_found' });
-    }
-    // Serve index.html for any non-API GET (client router takes over).
-    if (req.method === 'GET') {
-      return reply.sendFile('index.html');
-    }
-    return reply.code(404).send({ error: 'not_found' });
-  });
+  // NOTE: the SPA fallback (index.html for non-API GETs) is handled by the
+  // single setNotFoundHandler in createApp.ts. Fastify allows only ONE
+  // not-found handler per prefix, so we must not register a second one here.
 
   log.info({ distDir }, 'static SPA served');
 }

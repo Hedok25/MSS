@@ -56,7 +56,7 @@ export async function registerPlugins(app: FastifyInstance): Promise<void> {
   await app.register(swagger, {
     openapi: {
       info: {
-        title: 'mp-service API',
+        title: 'mss API',
         description: 'Marketplace analytics platform (WB / Ozon / Yandex)',
         version: '1.0.0',
       },

@@ -36,7 +36,7 @@ export class PostgresManager {
       connectionTimeoutMillis: config.PG_CONNECTION_TIMEOUT_MS,
       idleTimeoutMillis: 30_000,
       ssl,
-      application_name: 'mp-service',
+      application_name: 'mss',
     });
 
     this.pool.on('error', (err) => {

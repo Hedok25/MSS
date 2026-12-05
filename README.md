@@ -1,4 +1,4 @@
-# mp-service
+# mss
 
 Унифицированная платформа для сбора, агрегации и аналитики данных с маркетплейсов
 (WB / Ozon / Yandex) с веб-интерфейсом.
@@ -31,7 +31,7 @@ PostgreSQL — единственный источник истины (write), S
 | Backup | pg_dump (child_process) |
 | Google | googleapis 140 |
 | Process Manager | PM2 (`instances: 1`, `exec_mode: fork`) |
-| Deployment | Git → Amvera, volume `/data/mp-service` |
+| Deployment | Git → Amvera, volume `/data/mss` |
 
 **Не используется:** ORM (Prisma/Drizzle/TypeORM), PgBouncer, S3, Docker.
 
@@ -40,7 +40,7 @@ PostgreSQL — единственный источник истины (write), S
 ## Структура проекта
 
 ```
-mp-service/
+mss/
 ├── package.json
 ├── tsconfig.json
 ├── .env.example
@@ -171,7 +171,7 @@ Swagger: `http://localhost:3000/api/v1/docs`.
 
 1. Запушить репозиторий в Git, подключить к Amvera как Node.js-проект.
 2. `amvera.json` уже настроен: сборка `npm ci && npm run build:all`,
-   старт `node dist/index.js`, volume `/data/mp-service`, healthcheck
+   старт `node dist/index.js`, volume `/data/mss`, healthcheck
    `/api/v1/health`.
 3. В переменные окружения Amvera внести всё из `.env.example`
    (с реальными значениями). `SQLITE_DIR`, `BACKUP_DIR`,
@@ -185,7 +185,7 @@ Swagger: `http://localhost:3000/api/v1/docs`.
 
 ### 4. Google Service Account
 
-Положить JSON-ключ в `/data/mp-service/google/service-account.json` на volume.
+Положить JSON-ключ в `/data/mss/google/service-account.json` на volume.
 Создать таблицу `KPIs` в целевом Google Sheet, дать сервисному аккаунту права
 редактора. Указать `GOOGLE_SPREADSHEET_ID`.
 

@@ -2,9 +2,9 @@
   "version": "1.0",
   "type": "nodejs",
   "platform": "nodejs20",
-  "name": "mp-service",
-  "description": "Marketplace analytics platform",
-  "command": "node dist/index.js",
+  "name": "mss",
+  "description": "Marketplace analytics platform (WB / Ozon / Yandex)",
+  "command": "node --no-deprecation dist/index.js",
   "build": {
     "type": "custom",
     "commands": [
@@ -13,12 +13,12 @@
     ]
   },
   "volumes": {
-    "/data/mp-service": {}
+    "/data/mss": {}
   },
-  "port": 80,
+  "port": 3000,
   "env": {
     "NODE_ENV": "production",
-    "PORT": 80
+    "PORT": 3000
   },
   "resources": {
     "cpu": 1,
@@ -27,7 +27,7 @@
   },
   "healthcheck": {
     "path": "/api/v1/health",
-    "port": 380,
+    "port": 3000,
     "interval": 30
   }
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  mp-service — entrypoint for Amvera / PM2 / plain node
+#  mss — entrypoint for Amvera / PM2 / plain node
 #  - applies migrations
 #  - builds the frontend if dist/frontend is missing
 #  - starts the single Node.js process
@@ -9,6 +9,12 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
+
+# Suppress the noisy `punycode` deprecation (DEP0040) emitted by transitive
+# deps under Node 21+. Only DeprecationWarnings are silenced; genuine errors and
+# other warnings still surface. `npm run dev` does not set this so devs still
+# see deprecations during local development.
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--no-deprecation"
 
 echo "[start] NODE_ENV=${NODE_ENV:-development}"
 

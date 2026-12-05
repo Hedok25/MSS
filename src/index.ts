@@ -1,5 +1,5 @@
 /**
- * mp-service — process entry point.
+ * mss — process entry point.
  *
  * Initialisation order (matches the spec):
  *   1. Config & Logger (already imported as side effects)
@@ -39,6 +39,7 @@ import { sellerRoutes } from './api/seller/routes.js';
 import { adminUsersRoutes } from './api/admin/usersRoutes.js';
 import { adminSchedulesRoutes } from './api/admin/schedulesRoutes.js';
 import { replicationLag, queueDepth } from './core/metrics/index.js';
+import { startDegradedServer, type StartupFailure } from './api/gateway/degradedApp.js';
 
 const log = moduleLogger('index');
 
@@ -101,42 +102,53 @@ async function bootstrapAdmin(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  log.info({ env: config.NODE_ENV, port: config.PORT }, 'mp-service starting');
+  log.info({ env: config.NODE_ENV, port: config.PORT }, 'mss starting');
 
-  // 2. Migrations
-  await applyMigrations();
+  // Init stages, run in order. The first stage that throws is recorded and we
+  // stop — but instead of exiting we enter DEGRADED MODE: a minimal HTTP
+  // listener that returns the startup error (503) on every request. This keeps
+  // the container reachable for diagnostics instead of dying silently.
+  const stages: Array<[string, () => unknown]> = [
+    ['migrations', () => applyMigrations()],
+    ['secrets+admin', () => bootstrapAdmin()],
+    ['mp-credentials', () => mpCredentialsLoader.load()],
+    ['google-sheets', () => googleSheetsService.init()],
+    ['table-registry', () => tableRegistry.load()],
+    ['sqlite-open', () => sqliteReplicas.openAll()],
+    ['sqlite-full-refresh', () => replicationService.fullRefresh()],
+    ['replication-start', () => replicationService.start()],
+    ['scheduler-start', () => schedulerService.start()],
+    ['worker-pool', () => { registerTasks(); workerPool.start(); }],
+  ];
 
-  // 3. Secrets + admin
-  await bootstrapAdmin();
-  await mpCredentialsLoader.load();
-  await googleSheetsService.init();
+  let failure: StartupFailure | null = null;
+  for (const [stage, fn] of stages) {
+    try {
+      await fn();
+    } catch (err) {
+      const { code, hint } = describeStartupError(err);
+      failure = { code, hint, stage, err };
+      log.fatal({ err, code, stage }, 'fatal startup error — entering degraded mode');
+      process.stderr.write(`\n[FATAL] ${code} @ ${stage}: ${hint}\n\n`);
+      break;
+    }
+  }
 
-  // Load registry (used by CRUD controller + adapters).
-  await tableRegistry.load();
+  if (failure) {
+    // Degraded mode: serve the error over HTTP, stay alive for diagnostics.
+    await startDegradedServer(failure, bestEffortCleanup);
+    return;
+  }
 
-  // 4. SQLite full refresh
-  sqliteReplicas.openAll();
-  await replicationService.fullRefresh();
-
-  // 5. Replication start
-  replicationService.start();
-
-  // 6. Scheduler start
-  schedulerService.start();
   // Periodic stuck-job release + metrics refresh (every minute).
   setInterval(() => {
     void queueService.releaseStuckTasks().catch(() => undefined);
     void refreshMetrics().catch(() => undefined);
   }, 60_000).unref();
 
-  // 7. Worker pool + task registration
-  registerTasks();
-  workerPool.start();
-
-  // 8. Fastify
+  // Fastify (normal mode) — health & auth routes are registered inside
+  // createApp; here we only add the domain modules.
   const app = await createApp({
-    // health & auth routes are registered inside createApp; here we only add
-    // the domain modules.
     routePlugins: [
       metricsRoutes,
       crudRoutes,
@@ -154,7 +166,7 @@ async function main(): Promise<void> {
   await app.listen({ host: config.HOST, port: config.PORT });
   log.info({ url: `http://${config.HOST}:${config.PORT}` }, 'fastify listening');
 
-  // Graceful shutdown
+  // Graceful shutdown.
   const shutdown = async (signal: string) => {
     log.info({ signal }, 'shutdown initiated');
     try {
@@ -163,12 +175,8 @@ async function main(): Promise<void> {
         scheduler: { running: false },
         workerPool: { running: false, idle: 0, pending: 0 },
       });
-      await app.close();             // 1. stop HTTP
-      schedulerService.stop();       // 2. stop scheduler (sync)
-      await workerPool.stop();       // 3. drain workers
-      await replicationService.stop(); // 4. drain outbox
-      await postgres.end();          // 5. close PG
-      await sqliteReplicas.closeAll(); // close SQLite
+      await app.close();               // 1. stop HTTP
+      await bestEffortCleanup();       // 2..5. stop services + close DBs
       log.info('shutdown complete');
       process.exit(0);
     } catch (err) {
@@ -180,6 +188,16 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 }
 
+/** Best-effort teardown of whatever services were started. Each step is guarded
+ *  so a partially-initialised state (degraded mode) still shuts down cleanly. */
+async function bestEffortCleanup(): Promise<void> {
+  try { schedulerService.stop(); } catch (err) { log.warn({ err }, 'scheduler stop failed'); }
+  try { await workerPool.stop(); } catch (err) { log.warn({ err }, 'workerPool stop failed'); }
+  try { await replicationService.stop(); } catch (err) { log.warn({ err }, 'replication stop failed'); }
+  try { await postgres.end(); } catch (err) { log.warn({ err }, 'postgres end failed'); }
+  try { await sqliteReplicas.closeAll(); } catch (err) { log.warn({ err }, 'sqlite close failed'); }
+}
+
 async function refreshMetrics(): Promise<void> {
   const stats = await queueService.stats();
   queueDepth.set({ status: 'PENDING' }, stats.pending);
@@ -189,7 +207,56 @@ async function refreshMetrics(): Promise<void> {
   replicationLag.set(replicationService.getLag());
 }
 
+/**
+ * Map a thrown startup error to a stable code + an actionable, human-readable
+ * hint (Russian). The point is that a fatal startup failure prints a clear
+ * message a person can act on, instead of a raw stack dump that looks like a
+ * crash. The full stack is still logged at `fatal` level above for debugging.
+ */
+function describeStartupError(err: unknown): { code: string; hint: string } {
+  const e = err as { code?: string; message?: string };
+  const msg = String(e?.message ?? err);
+  if (e?.code === '42704' || /type "citext" does not exist/i.test(msg)) {
+    return {
+      code: 'DB_EXTENSION_MISSING',
+      hint:
+        'Расширение citext недоступно в БД. citext — trusted-расширение (PG13+); ' +
+        'пользователь БД должен иметь право CREATE на текущую базу, либо расширение ' +
+        'должно быть установлено суперпользователем: `CREATE EXTENSION citext;`. ' +
+        'Миграция 001 теперь создаёт его автоматически, но при отсутствии прав нужен DBA.',
+    };
+  }
+  if (e?.code === 'ECONNREFUSED' || /connect ECONNREFUSED/i.test(msg)) {
+    return { code: 'DB_UNREACHABLE', hint: 'PostgreSQL недоступен. Проверьте DB_HOST/DB_PORT и сетевую доступность кластера.' };
+  }
+  if (e?.code === '28P01' || /authentication failed/i.test(msg)) {
+    return { code: 'DB_AUTH_FAILED', hint: 'Неверные учётные данные БД. Проверьте DB_USER / DB_PASSWORD.' };
+  }
+  if (e?.code === '3D000' || /database .* does not exist/i.test(msg)) {
+    return { code: 'DB_NOT_FOUND', hint: 'Указанная база данных не существует. Создайте её или исправьте DB_NAME.' };
+  }
+  if (e?.code === 'EADDRINUSE') {
+    return { code: 'PORT_IN_USE', hint: `Порт ${config.PORT} занят другим процессом. Измените PORT или освободите порт.` };
+  }
+  if (e?.code === 'SQLITE_CANTOPEN' || /unable to open database file/i.test(msg)) {
+    return {
+      code: 'SQLITE_OPEN_FAILED',
+      hint:
+        'SQLite не может открыть файл реплики. Проверьте SQLITE_DIR — директория должна существовать и быть доступна ' +
+        'для записи. На первом старте файлы создаёт сервис репликации; если путь некорректен (например, Unix-путь ' +
+        '"/data/..." на Windows) или директория только для чтения, укажите корректный SQLITE_DIR.',
+    };
+  }
+  return { code: 'STARTUP_FAILED', hint: 'Смотрите стек в логах выше. Для деталей запустите с NODE_ENV=development.' };
+}
+
+// Reaching here means the error happened OUTSIDE the init stages — typically
+// the HTTP listener itself failed to bind (e.g. EADDRINUSE). Degraded mode
+// can't help (we can't listen on the port), so the only option is to exit.
 main().catch((err) => {
-  logger.fatal({ err }, 'fatal startup error');
+  const { code, hint } = describeStartupError(err);
+  logger.fatal({ err, code }, 'fatal error — unable to start HTTP listener, service stopped');
+  // Человекочитаемое сообщение в stderr — видно в логах Amvera без раскопок.
+  process.stderr.write(`\n[FATAL] ${code}: ${hint}\n\n`);
   process.exit(1);
 });

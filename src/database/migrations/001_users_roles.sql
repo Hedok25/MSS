@@ -1,6 +1,13 @@
 -- 001_users_roles.sql
 -- Security & RBAC: roles, users, sessions, API keys, marketplace access.
 
+-- citext is a "trusted" extension (PG13+): any user with CREATE on the current
+-- database can install it, no superuser needed. It MUST be created BEFORE the
+-- `users` table below, which uses the CITEXT type for `email` — otherwise
+-- "type citext does not exist" aborts the whole migration transaction.
+-- `IF NOT EXISTS` makes this idempotent on re-runs.
+CREATE EXTENSION IF NOT EXISTS citext;
+
 CREATE TABLE IF NOT EXISTS roles (
   id           BIGSERIAL PRIMARY KEY,
   name         TEXT NOT NULL UNIQUE,
@@ -62,6 +69,3 @@ CREATE TABLE IF NOT EXISTS user_shop_access (
 
 -- password_hash, token_hash, key_hash columns are already defined above;
 -- this is the only place they should ever appear.
-
--- If `citext` is missing (older PG), create it once. Safe to fail silently.
-CREATE EXTENSION IF NOT EXISTS citext;

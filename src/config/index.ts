@@ -40,7 +40,7 @@ const Schema = z.object({
   PG_POOL_MAX: z.coerce.number().int().positive().default(20),
   PG_CONNECTION_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
 
-  SQLITE_DIR: z.string().default('/data/mp-service/sqlite'),
+  SQLITE_DIR: z.string().default('/data/mss/sqlite'),
 
   ENCRYPTION_KEY: z
     .string()
@@ -64,12 +64,12 @@ const Schema = z.object({
 
   GOOGLE_SERVICE_ACCOUNT_PATH: z
     .string()
-    .default('/data/mp-service/google/service-account.json'),
+    .default('/data/mss/google/service-account.json'),
   GOOGLE_SPREADSHEET_ID: z.string().optional().default(''),
 
   FRONTEND_DIST_DIR: z.string().default('./dist/frontend'),
 
-  BACKUP_DIR: z.string().default('/data/mp-service/backups'),
+  BACKUP_DIR: z.string().default('/data/mss/backups'),
   BACKUP_KEEP_DAYS: z.coerce.number().int().positive().default(14),
 
   REPLICATION_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(500),
