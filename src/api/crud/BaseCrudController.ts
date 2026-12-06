@@ -231,7 +231,19 @@ function writeRbac() {
 // the per-table `config.writeRoles` refinement can be added later by passing
 // an extra check inside each handler if stricter per-table rules are needed.)
 
-function replicaFor(marketplace: Marketplace | null): import('better-sqlite3').Database | null {
+function replicaFor(marketplace: string | null): import('better-sqlite3').Database | null {
+  // Only the built-in MPs (+ the 'seller' aggregate replica) have SQLite
+  // replicas. A table scoped to a new connector id has no replica yet — the
+  // CRUD route returns no_replica for it (rather than crashing on an unknown
+  // replica key).
+  if (
+    marketplace !== null &&
+    marketplace !== 'wb' &&
+    marketplace !== 'ozon' &&
+    marketplace !== 'yandex'
+  ) {
+    return null;
+  }
   const key: ReplicaKey = marketplace ?? 'seller';
   return sqliteReplicas.get(key);
 }

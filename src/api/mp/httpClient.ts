@@ -12,12 +12,11 @@ import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios';
 import { config } from '../../config/index.js';
 import { moduleLogger } from '../../core/logger/index.js';
 import { postgres } from '../../database/PostgresManager.js';
-import type { Marketplace } from '../../config/index.js';
 
 const log = moduleLogger('httpClient');
 
 export interface HttpClientOptions {
-  marketplace: Marketplace;
+  marketplace: string;
   baseURL: string;
   /** Header factory called per request — keeps the token source pluggable. */
   headers?: () => Record<string, string>;
@@ -25,7 +24,7 @@ export interface HttpClientOptions {
 
 export class MpHttpClient {
   private axios: AxiosInstance;
-  private mp: Marketplace;
+  private mp: string;
   private headerFactory: (() => Record<string, string>) | undefined;
 
   constructor(opts: HttpClientOptions) {
@@ -83,7 +82,7 @@ export class MpHttpClient {
 
 export class MpApiError extends Error {
   constructor(
-    public readonly marketplace: Marketplace,
+    public readonly marketplace: string,
     public readonly url: string,
     public readonly status: number,
     public readonly body: unknown,
@@ -113,7 +112,7 @@ function backoff(attempt: number): Promise<void> {
 }
 
 async function logMpError(
-  mp: Marketplace,
+  mp: string,
   endpoint: string,
   status: number,
   message: string,

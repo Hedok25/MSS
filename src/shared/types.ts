@@ -32,8 +32,11 @@ export interface OutboxRow {
   created_at: string;
 }
 
-/** Canonical roles. The string must match `roles.name` in Postgres. */
-export const ROLE_NAMES = ['OWNER', 'MANAGER', 'WAREHOUSE', 'ANALYST'] as const;
+/** Canonical roles. The string must match `roles.name` in Postgres.
+ * OWNER is the bootstrap tenant owner (created at first boot, never assignable
+ * from the admin UI); ADMIN/DIRECTOR/GUEST join MANAGER/WAREHOUSE/ANALYST as the
+ * assignable roles. */
+export const ROLE_NAMES = ['OWNER', 'ADMIN', 'MANAGER', 'DIRECTOR', 'ANALYST', 'WAREHOUSE', 'GUEST'] as const;
 export type RoleName = (typeof ROLE_NAMES)[number];
 
 /** Shape of `roles.permissions`. Permissions are simple string flags. */

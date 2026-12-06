@@ -5,8 +5,9 @@
  * For each new structure:
  *   1. `CREATE SCHEMA IF NOT EXISTS struct_<id>`
  *   2. `CREATE TABLE struct_<id>.structure_migrations` (per-schema migration log)
- *   3. Apply every template migration (001..006) with `search_path = struct_<id>, public`
- *      so the business tables are created inside the structure's schema.
+ *   3. Apply every template migration (001..009, excluding 007) with
+ *      `search_path = struct_<id>, public` so the business tables are created
+ *      inside the structure's schema.
  *
  * The default structure (schema_name='public') is NOT provisioned here — its
  * tables come from the global migrations (`applyMigrations` in index.ts), which
@@ -38,6 +39,8 @@ const TEMPLATE_MIGRATIONS = [
   '004_outbox.sql',
   '005_aggregations.sql',
   '006_mp_tables.sql',
+  '008_new_roles.sql',
+  '009_mp_access_relax.sql',
 ] as const;
 
 interface MigrationRow {

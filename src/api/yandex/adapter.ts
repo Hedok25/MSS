@@ -12,6 +12,7 @@ import { mpRepository, type MpUpsertRow } from '../mp/MpRepository.js';
 import { mpCredentialsLoader } from '../mp/MpCredentialsLoader.js';
 import { moduleLogger } from '../../core/logger/index.js';
 import type { Marketplace } from '../../config/index.js';
+import type { MarketplaceConnector } from '../mp/Connector.js';
 
 const log = moduleLogger('YandexAdapter');
 
@@ -38,7 +39,10 @@ interface YaOffersResponse {
   offers?: YaOffer[];
 }
 
-export class YandexAdapter {
+export class YandexAdapter implements MarketplaceConnector {
+  readonly id = 'yandex';
+  readonly label = 'Yandex Market';
+  readonly credentialKeys = ['yandex:campaign_id', 'yandex:token'] as const;
   private client: MpHttpClient;
   private readonly mp: Marketplace = 'yandex';
 

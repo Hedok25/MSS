@@ -21,20 +21,28 @@ const { Title } = Typography;
 interface UserRow {
   id: string;
   email: string;
-  role_name: 'OWNER' | 'MANAGER' | 'WAREHOUSE' | 'ANALYST';
+  role_name: 'OWNER' | 'ADMIN' | 'MANAGER' | 'DIRECTOR' | 'ANALYST' | 'WAREHOUSE' | 'GUEST';
   is_active: boolean;
   created_at: string;
   shop_access: string[];
 }
 
-const ROLES = ['OWNER', 'MANAGER', 'WAREHOUSE', 'ANALYST'] as const;
-const MPS = ['wb', 'ozon', 'yandex'] as const;
+interface ConnectorInfo {
+  id: string;
+  label: string;
+}
+
+// Assignable roles in the "add user" form. OWNER is intentionally absent — it
+// is the bootstrap tenant owner (created at first boot) and must never be
+// created or deactivated from the UI.
+const ROLES = ['ADMIN', 'MANAGER', 'DIRECTOR', 'ANALYST', 'WAREHOUSE', 'GUEST'] as const;
 
 export default function UsersPage() {
   const [users, setUsers] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm();
+  const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
   const { message } = AntdApp.useApp();
 
   const load = useCallback(async () => {
@@ -52,6 +60,17 @@ export default function UsersPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Marketplace list is dynamic — fetched from the connector registry so a new
+  // connector appears in the access dropdown without a frontend rebuild.
+  useEffect(() => {
+    api
+      .get<{ data: ConnectorInfo[] }>('/admin/connectors')
+      .then((r) => setConnectors(r.data.data))
+      .catch(() => {
+        /* connectors optional — dropdown stays empty, access still works */
+      });
+  }, []);
 
   const onCreate = async (values: { email: string; password: string; role: string; marketplaces?: string[] }) => {
     try {
@@ -96,7 +115,13 @@ export default function UsersPage() {
               dataIndex: 'shop_access',
               key: 'shop_access',
               render: (mps: string[]) =>
-                mps.length === 0 ? <Tag>все</Tag> : mps.map((m) => <Tag key={m}>{m}</Tag>),
+                mps.length === 0 ? (
+                  <Tag>все</Tag>
+                ) : (
+                  mps.map((m) => (
+                    <Tag key={m}>{connectors.find((c) => c.id === m)?.label ?? m}</Tag>
+                  ))
+                ),
             },
             {
               title: 'Активен',
@@ -107,16 +132,19 @@ export default function UsersPage() {
             {
               title: 'Действия',
               key: 'actions',
-              render: (_: unknown, u: UserRow) => (
-                <Space>
-                  <Popconfirm
-                    title={u.is_active ? 'Деактивировать?' : 'Активировать?'}
-                    onConfirm={() => void toggleActive(u)}
-                  >
-                    <Button size="small">{u.is_active ? 'Деактивировать' : 'Активировать'}</Button>
-                  </Popconfirm>
-                </Space>
-              ),
+              render: (_: unknown, u: UserRow) =>
+                u.role_name === 'OWNER' ? (
+                  <Typography.Text type="secondary">—</Typography.Text>
+                ) : (
+                  <Space>
+                    <Popconfirm
+                      title={u.is_active ? 'Деактивировать?' : 'Активировать?'}
+                      onConfirm={() => void toggleActive(u)}
+                    >
+                      <Button size="small">{u.is_active ? 'Деактивировать' : 'Активировать'}</Button>
+                    </Popconfirm>
+                  </Space>
+                ),
             },
           ]}
         />
@@ -143,7 +171,7 @@ export default function UsersPage() {
           <Form.Item label="Доступ к маркетплейсам" name="marketplaces">
             <Select
               mode="multiple"
-              options={MPS.map((m) => ({ value: m, label: m }))}
+              options={connectors.map((c) => ({ value: c.id, label: c.label }))}
               placeholder="Оставьте пустым для полного доступа"
             />
           </Form.Item>

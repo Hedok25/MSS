@@ -15,6 +15,7 @@ import { mpRepository, type MpUpsertRow } from '../mp/MpRepository.js';
 import { mpCredentialsLoader } from '../mp/MpCredentialsLoader.js';
 import { moduleLogger } from '../../core/logger/index.js';
 import type { Marketplace } from '../../config/index.js';
+import type { MarketplaceConnector } from '../mp/Connector.js';
 
 const log = moduleLogger('WbAdapter');
 
@@ -35,7 +36,10 @@ interface WbStock {
   [k: string]: unknown;
 }
 
-export class WbAdapter {
+export class WbAdapter implements MarketplaceConnector {
+  readonly id = 'wb';
+  readonly label = 'Wildberries';
+  readonly credentialKeys = ['wb:token'] as const;
   private ordersClient: MpHttpClient;
   private stocksClient: MpHttpClient;
   private readonly mp: Marketplace = 'wb';

@@ -8,7 +8,7 @@ import { create } from 'zustand';
 export interface UserProfile {
   id: string;
   email: string;
-  role: 'OWNER' | 'MANAGER' | 'WAREHOUSE' | 'ANALYST';
+  role: 'OWNER' | 'ADMIN' | 'MANAGER' | 'DIRECTOR' | 'ANALYST' | 'WAREHOUSE' | 'GUEST';
   permissions: Record<string, boolean>;
   shopAccess: string[] | null;
 }

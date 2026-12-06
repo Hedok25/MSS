@@ -12,6 +12,7 @@ import { mpRepository, type MpUpsertRow } from '../mp/MpRepository.js';
 import { mpCredentialsLoader } from '../mp/MpCredentialsLoader.js';
 import { moduleLogger } from '../../core/logger/index.js';
 import type { Marketplace } from '../../config/index.js';
+import type { MarketplaceConnector } from '../mp/Connector.js';
 
 const log = moduleLogger('OzonAdapter');
 
@@ -38,7 +39,10 @@ interface OzonProductInfo {
   }>;
 }
 
-export class OzonAdapter {
+export class OzonAdapter implements MarketplaceConnector {
+  readonly id = 'ozon';
+  readonly label = 'Ozon';
+  readonly credentialKeys = ['ozon:client_id', 'ozon:api_key'] as const;
   private client: MpHttpClient;
   private readonly mp: Marketplace = 'ozon';
 

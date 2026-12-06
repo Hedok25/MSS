@@ -7,14 +7,15 @@ import type { FastifyInstance, FastifyPluginCallback } from 'fastify';
 import { z } from 'zod';
 import { sqliteReplicas } from '../../database/SqliteReplicaManager.js';
 import { rbac } from '../../security/RbacMiddleware.js';
-import { config, MARKETPLACES } from '../../config/index.js';
+import { config } from '../../config/index.js';
+import { connectorRegistry } from '../../api/mp/connectors.js';
 
 const rangeSchema = z.object({
   days: z.coerce.number().int().min(1).max(365).default(30),
 });
 
 function visibleMarketplaces(shopAccess: string[] | null): string[] {
-  if (shopAccess === null) return [...MARKETPLACES];
+  if (shopAccess === null) return connectorRegistry.ids();
   return shopAccess;
 }
 

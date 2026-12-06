@@ -12,7 +12,6 @@
 import { postgres } from '../../database/PostgresManager.js';
 import { tableRegistry } from '../../core/TableRegistryService.js';
 import { moduleLogger } from '../../core/logger/index.js';
-import type { Marketplace } from '../../config/index.js';
 
 const log = moduleLogger('MpRepository');
 
@@ -26,7 +25,7 @@ export interface MpUpsertRow {
 export class MpRepository {
   /** Upsert many rows for one table in a single transaction. */
   async upsertMany(
-    marketplace: Marketplace,
+    marketplace: string,
     branch: string,
     rows: MpUpsertRow[],
   ): Promise<number> {

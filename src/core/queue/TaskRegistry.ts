@@ -2,42 +2,31 @@
  * TaskRegistry — wires task names to handlers and registers them with the
  * WorkerPool. Called once at boot.
  *
- * Task names match the seeded schedules so the scheduler's `cron` callback
- * (`enqueue(taskName, payload)`) and the worker's `claim()` find a matching
- * handler.
+ * MP fetch tasks are registered DYNAMICALLY from the connector registry: for
+ * each connector `c`, `mp:<c.id>:fetch` → `c.fetchAndSave()`. Adding a new
+ * marketplace connector (registered in src/api/mp/connectors.ts) automatically
+ * makes its fetch task available — no edit needed here.
  *
- *  - mp:<mp>:fetch        → call adapter.fetchAndSave()
+ *  - mp:<id>:fetch          → connector.fetchAndSave()   (dynamic, per connector)
  *  - agg:sales|stocks|finance → aggregator
- *  - replication:refresh  → ReplicationService.fullRefresh()
- *  - backup:daily         → BackupService.backup()
- *  - google:sync          → GoogleSheetsService.syncKpis()
- *  - queue:release-stuck  → QueueService.releaseStuckTasks() (internal hygiene)
+ *  - replication:refresh    → ReplicationService.fullRefresh()
+ *  - backup:daily           → BackupService.backup()
+ *  - google:sync            → GoogleSheetsService.syncKpis()
+ *  - queue:release-stuck    → QueueService.releaseStuckTasks() (internal hygiene)
  */
 import { workerPool, type TaskHandler } from '../queue/WorkerPool.js';
 import { queueService } from '../queue/QueueService.js';
-import { wbAdapter } from '../../api/wb/adapter.js';
-import { ozonAdapter } from '../../api/ozon/adapter.js';
-import { yandexAdapter } from '../../api/yandex/adapter.js';
+import { connectorRegistry } from '../../api/mp/connectors.js';
 import { aggregatorService } from '../AggregatorService.js';
 import { replicationService } from '../../replication/ReplicationService.js';
 import { backupService } from '../backup/BackupService.js';
 import { googleSheetsService } from '../google/GoogleSheetsService.js';
 import { mpFetchTotal, mpFetchDurationMs } from '../metrics/index.js';
 import { moduleLogger } from '../logger/index.js';
-import type { Marketplace } from '../../config/index.js';
 
 const log = moduleLogger('TaskRegistry');
 
 const handlers: Record<string, TaskHandler> = {
-  'mp:wb:fetch': async (_payload) => {
-    return timedFetch('wb', () => wbAdapter.fetchAndSave());
-  },
-  'mp:ozon:fetch': async (_payload) => {
-    return timedFetch('ozon', () => ozonAdapter.fetchAndSave());
-  },
-  'mp:yandex:fetch': async (_payload) => {
-    return timedFetch('yandex', () => yandexAdapter.fetchAndSave());
-  },
   'agg:sales': async () => aggregatorService.aggregateSales(30),
   'agg:stocks': async () => aggregatorService.aggregateStocks(),
   'agg:finance': async () => aggregatorService.aggregateFinance(30),
@@ -47,7 +36,7 @@ const handlers: Record<string, TaskHandler> = {
   'queue:release-stuck': async () => queueService.releaseStuckTasks(),
 };
 
-async function timedFetch(mp: Marketplace, fn: () => Promise<unknown>): Promise<unknown> {
+async function timedFetch(mp: string, fn: () => Promise<unknown>): Promise<unknown> {
   const start = Date.now();
   try {
     const result = await fn();
@@ -66,5 +55,14 @@ export function registerTasks(): void {
   for (const [name, handler] of Object.entries(handlers)) {
     workerPool.register(name, handler);
   }
-  log.info({ count: Object.keys(handlers).length }, 'tasks registered');
+  // MP fetch tasks — one per registered connector, dispatched via the registry
+  // so a new marketplace is picked up without editing this file.
+  for (const conn of connectorRegistry.list()) {
+    const id = conn.id;
+    workerPool.register(`mp:${id}:fetch`, async () => timedFetch(id, () => conn.fetchAndSave()));
+  }
+  log.info(
+    { fixed: Object.keys(handlers).length, mpFetch: connectorRegistry.list().length },
+    'tasks registered',
+  );
 }

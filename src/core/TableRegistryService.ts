@@ -12,7 +12,6 @@
  */
 import { postgres } from '../database/PostgresManager.js';
 import { moduleLogger } from './logger/index.js';
-import type { Marketplace } from '../config/index.js';
 import type { RoleName } from '../shared/types.js';
 
 const log = moduleLogger('TableRegistryService');
@@ -28,7 +27,7 @@ export interface TableConfig {
 
 export interface TableMeta {
   table_name: string;
-  marketplace: Marketplace | null;
+  marketplace: string | null;
   branch: string;
   pattern: string | null;
   unique_keys: string[];
@@ -37,7 +36,7 @@ export interface TableMeta {
 
 interface RegistryRow {
   table_name: string;
-  marketplace: Marketplace | null;
+  marketplace: string | null;
   branch: string;
   pattern: string | null;
   unique_keys: string[];
@@ -76,7 +75,7 @@ export class TableRegistryService {
     return this.cache.get(tableName);
   }
 
-  byMarketplace(mp: Marketplace): TableMeta[] {
+  byMarketplace(mp: string): TableMeta[] {
     return this.list().filter((t) => t.marketplace === mp);
   }
 

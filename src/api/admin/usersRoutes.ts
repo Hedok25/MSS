@@ -16,13 +16,13 @@ import { postgres } from '../../database/PostgresManager.js';
 import { authService } from '../../security/AuthService.js';
 import { rbac } from '../../security/RbacMiddleware.js';
 import { ROLE_NAMES, type RoleName } from '../../shared/types.js';
-import type { Marketplace } from '../../config/index.js';
+import { connectorRegistry } from '../../api/mp/connectors.js';
 
 const createUserSchema = z.object({
   email: z.string().email(),
   password: z.string().min(8),
   role: z.enum(ROLE_NAMES),
-  marketplaces: z.array(z.enum(['wb', 'ozon', 'yandex'])).optional(),
+  marketplaces: z.array(z.string().regex(/^[a-z][a-z0-9_-]*$/)).optional(),
 });
 
 const patchUserSchema = z.object({
@@ -31,7 +31,7 @@ const patchUserSchema = z.object({
 });
 
 const accessSchema = z.object({
-  marketplace: z.enum(['wb', 'ozon', 'yandex']),
+  marketplace: z.string().regex(/^[a-z][a-z0-9_-]*$/),
 });
 
 const apiKeySchema = z.object({
@@ -50,7 +50,7 @@ export const adminUsersRoutes: FastifyPluginCallback = (app: FastifyInstance, _o
       role_name: RoleName;
       is_active: boolean;
       created_at: Date;
-      shop_access: Marketplace[];
+      shop_access: string[];
     }>(`
       SELECT u.id, u.email, r.name AS role_name, u.is_active, u.created_at,
              COALESCE(
@@ -94,6 +94,19 @@ export const adminUsersRoutes: FastifyPluginCallback = (app: FastifyInstance, _o
     const parsed = patchUserSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: 'invalid_body', issues: parsed.error.issues });
     const { is_active, role } = parsed.data;
+    // Protect OWNER: never deactivate (would lock the tenant out — no one left
+    // with manage_users) and never demote (same effect). UI hides the button for
+    // OWNER rows; this is the server-side backstop so a direct API call can't
+    // bypass it.
+    if (is_active === false || role) {
+      const target = await postgres.one<{ role_name: string }>(
+        'SELECT r.name AS role_name FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = $1',
+        [id],
+      );
+      if (target?.role_name === 'OWNER') {
+        return reply.code(400).send({ error: 'owner_is_protected' });
+      }
+    }
     if (role) {
       const roleRow = await postgres.one<{ id: string }>('SELECT id FROM roles WHERE name = $1', [role]);
       if (!roleRow) return reply.code(400).send({ error: 'unknown_role' });
@@ -117,12 +130,22 @@ export const adminUsersRoutes: FastifyPluginCallback = (app: FastifyInstance, _o
   });
 
   app.delete('/api/v1/admin/users/:id/access/:marketplace', async (req, reply) => {
-    const { id, marketplace } = req.params as { id: string; marketplace: Marketplace };
+    const { id, marketplace } = req.params as { id: string; marketplace: string };
     await postgres.query(
       'DELETE FROM user_shop_access WHERE user_id = $1 AND marketplace = $2',
       [id, marketplace],
     );
     return reply.send({ ok: true });
+  });
+
+  app.get('/api/v1/admin/connectors', async (_req, reply) => {
+    return reply.send({
+      data: connectorRegistry.list().map((c) => ({
+        id: c.id,
+        label: c.label,
+        credentialKeys: [...c.credentialKeys],
+      })),
+    });
   });
 
   app.get('/api/v1/admin/roles', async (_req, reply) => {
