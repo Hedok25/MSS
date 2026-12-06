@@ -14,21 +14,24 @@ export default defineConfig({
     outDir: '../../dist/frontend',
     emptyOutDir: true,
     sourcemap: false,
-    chunkSizeWarningLimit: 1000,
+    // antd v5 + its rc-* / @ant-design/* (icons, cssinjs, colors) deps are
+    // mutually entangled (antd ↔ rc-*, antd ↔ icons), so any sub-split produces
+    // circular chunk warnings. Bundle them as ONE acyclic vendor blob (~1 MB,
+    // ~315 kB gzip, loaded once and cached) and set a modest limit above it.
+    chunkSizeWarningLimit: 1100,
     rollupOptions: {
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
-          // @ant-design/icons is a large SVG icon set — split it out so it
-          // loads in parallel with antd and the antd-vendor chunk stays under
-          // the size limit.
-          if (id.includes('@ant-design/icons')) return 'antd-icons';
-          // antd's rc-* widget internals (rc-table, rc-picker, rc-field-form,
-          // rc-tree, …) — a big shared substrate; keep them in their own
-          // parallel-fetched chunk rather than bloating antd-vendor.
-          if (id.includes('/rc-')) return 'rc-vendor';
-          // antd itself + the remaining @ant-design/* helpers (cssinjs, colors).
-          if (id.includes('/antd/') || id.includes('@ant-design/')) return 'antd-vendor';
+          // antd + rc-* internals + all @ant-design/* — kept together because
+          // splitting them creates circular chunk dependencies.
+          if (
+            id.includes('/antd/') ||
+            id.includes('@ant-design/') ||
+            id.includes('/rc-')
+          ) {
+            return 'antd-vendor';
+          }
           // recharts depends on d3-* modules; bundle together as the "charts" chunk.
           if (id.includes('/recharts/') || id.includes('/d3-') || id.includes('/victory/')) return 'charts';
           // react core + router: preloaded on every page, keep them in one stable chunk.
