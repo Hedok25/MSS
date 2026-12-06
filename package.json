@@ -10,7 +10,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-assets.cjs",
     "build:frontend": "npm --prefix src/frontend run build",
-    "build:all": "npm run build:frontend && npm run build",
+    "build:all": "npm --prefix src/frontend install && npm run build:frontend && npm run build",
     "start": "node dist/entry.js",
     "dev": "tsx watch src/entry.ts",
     "migrate": "tsx src/database/migrate.ts",

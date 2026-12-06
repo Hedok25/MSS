@@ -5,7 +5,10 @@ meta:
     version: "20"
 build:
   skip: false
-  additionalCommands: npm run build
+  # build:all = install frontend deps (src/frontend has its own package.json,
+  # not a workspace) → build frontend (vite → dist/frontend) → build backend
+  # (tsc + copy-assets → dist). Produces the SPA bundle the gateway serves.
+  additionalCommands: npm run build:all
   artifacts:
     "*": /
 run:
@@ -14,6 +17,6 @@ run:
   nodeArguments: null
   command: null
   persistenceMount: /data
-  containerPort: 3000
+  containerPort: "3000"
   singleton: false
   zeroDowntime: true

@@ -40,8 +40,11 @@ export async function registerPlugins(app: FastifyInstance): Promise<void> {
   await app.register(rateLimit, {
     max: 200,
     timeWindow: '1 minute',
-    // Stricter limit on auth endpoints to blunt brute force.
-    keyGenerator: (req) => `${req.ip}:${req.routerPath?.startsWith('/api/v1/auth') ? 'auth' : 'default'}`,
+    // Stricter limit on auth endpoints to blunt brute force. Use req.url (raw
+    // path, available pre-routing) — request.routerPath is deprecated (FSTDEP017)
+    // and is undefined at the rate-limit onRequest stage, so the auth bucket never
+    // engaged before. Prefix match on /api/v1/auth groups login/refresh together.
+    keyGenerator: (req) => `${req.ip}:${req.url?.startsWith('/api/v1/auth') ? 'auth' : 'default'}`,
     errorResponseBuilder: (_req, ctx) => ({
       error: 'rate_limited',
       retry_after_seconds: Math.ceil((ctx.ttl ?? 60) / 1000),
