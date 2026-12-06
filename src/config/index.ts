@@ -1,95 +1,46 @@
 /**
- * Centralised, zod-validated configuration.
+ * Centralised, zod-validated configuration — side-effecting singleton.
  *
- * Every environment variable the service depends on is read here exactly once
- * and validated at boot. If a value is missing or malformed the process exits
- * with a clear error — no silent fallbacks.
+ * The pure schema + validator live in `./schema.ts` so the bootstrap entry
+ * (src/entry.ts) can check the environment BEFORE importing the rest of the
+ * app. An invalid environment is reported over HTTP (config-error degraded
+ * mode) instead of crashing the process at import time.
+ *
+ * This module still loads .env, validates, creates runtime directories, and
+ * exports the `config` singleton. The `process.exit(1)` below is a SAFETY NET
+ * only — `entry.ts` validates first and never imports this module when env is
+ * invalid, so that branch is not reached in normal startup.
  */
-import { z } from 'zod';
 import { config as loadEnv } from 'dotenv';
 import { resolve } from 'node:path';
 import { existsSync, mkdirSync } from 'node:fs';
+import { validateEnv, type AppConfig } from './schema.js';
+
+export type { AppConfig } from './schema.js';
 
 // .env is optional in production (Amvera injects env); it is convenient locally.
 if (process.env.NODE_ENV !== 'production') {
   try {
     loadEnv();
   } catch {
-    /* .env absent — fine, env vars come from the process */
+    /* .env absent — env vars come from the process */
   }
 }
 
-const boolString = z
-  .string()
-  .transform((v) => v.toLowerCase() === 'true' || v === '1');
-
-const Schema = z.object({
-  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  PORT: z.coerce.number().int().positive().default(3000),
-  HOST: z.string().default('0.0.0.0'),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
-  LOG_PRETTY: boolString.default('false'),
-
-  PG_HOST: z.string().default('127.0.0.1'),
-  PG_PORT: z.coerce.number().int().positive().default(5432),
-  PG_DATABASE: z.string().min(1),
-  PG_USER: z.string().min(1),
-  PG_PASSWORD: z.string(),
-  PG_SSL: boolString.default('false'),
-  PG_SSL_REJECT_UNAUTHORIZED: boolString.default('true'),
-  PG_POOL_MAX: z.coerce.number().int().positive().default(20),
-  PG_CONNECTION_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
-
-  SQLITE_DIR: z.string().default('/data/mss/sqlite'),
-
-  ENCRYPTION_KEY: z
-    .string()
-    .length(64, 'ENCRYPTION_KEY must be 64 hex chars (32 bytes) for AES-256-GCM'),
-  JWT_SECRET: z.string().min(16),
-  JWT_REFRESH_SECRET: z.string().min(16),
-  JWT_ACCESS_TTL: z.string().default('15m'),
-  JWT_REFRESH_TTL: z.string().default('30d'),
-  BCRYPT_ROUNDS: z.coerce.number().int().min(10).max(15).default(12),
-
-  ADMIN_EMAIL: z.string().email(),
-  ADMIN_PASSWORD: z.string().min(8),
-
-  WB_API_TOKEN: z.string().optional().default(''),
-  OZON_CLIENT_ID: z.string().optional().default(''),
-  OZON_API_KEY: z.string().optional().default(''),
-  YANDEX_CAMPAIGN_ID: z.string().optional().default(''),
-  YANDEX_TOKEN: z.string().optional().default(''),
-
-  MP_HTTP_PROXY: z.string().optional().default(''),
-
-  GOOGLE_SERVICE_ACCOUNT_PATH: z
-    .string()
-    .default('/data/mss/google/service-account.json'),
-  GOOGLE_SPREADSHEET_ID: z.string().optional().default(''),
-
-  FRONTEND_DIST_DIR: z.string().default('./dist/frontend'),
-
-  BACKUP_DIR: z.string().default('/data/mss/backups'),
-  BACKUP_KEEP_DAYS: z.coerce.number().int().positive().default(14),
-
-  REPLICATION_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(500),
-  REPLICATION_BATCH_SIZE: z.coerce.number().int().positive().default(500),
-});
-
-export type AppConfig = z.infer<typeof Schema>;
-
 function build(): AppConfig {
-  const parsed = Schema.safeParse(process.env);
-  if (!parsed.success) {
+  const r = validateEnv(process.env);
+  if (!r.success) {
     // eslint-disable-next-line no-console
     console.error('❌ Invalid environment configuration:\n');
-    for (const issue of parsed.error.issues) {
+    for (const issue of r.issues) {
       // eslint-disable-next-line no-console
-      console.error(`  • ${issue.path.join('.') || '(root)'}: ${issue.message}`);
+      console.error(`  • ${issue.path}: ${issue.message}`);
     }
+    // Safety net only. entry.ts validates first and never imports this module
+    // when env is invalid, so this branch is not reached in normal startup.
     process.exit(1);
   }
-  const cfg = parsed.data;
+  const cfg = r.data;
 
   // Ensure runtime directories exist (they live on the persistent volume).
   for (const dir of [cfg.SQLITE_DIR, cfg.BACKUP_DIR]) {

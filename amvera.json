@@ -4,7 +4,7 @@
   "platform": "nodejs20",
   "name": "mss",
   "description": "Marketplace analytics platform (WB / Ozon / Yandex)",
-  "command": "node --no-deprecation dist/index.js",
+  "command": "node --no-deprecation dist/entry.js",
   "build": {
     "type": "custom",
     "commands": [

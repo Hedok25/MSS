@@ -19,7 +19,7 @@ rm -rf /tmp/mss-test-sqlite /tmp/mss-test-backups
 
 LOG=/tmp/mss-degraded-test.log
 : > "$LOG"
-node dist/index.js >"$LOG" 2>&1 &
+node dist/entry.js >"$LOG" 2>&1 &
 NODE_PID=$!
 
 # Wait for the degraded listener (PG connect fails in ~1s, then listener binds).

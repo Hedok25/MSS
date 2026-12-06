@@ -7,12 +7,22 @@
  * operator can curl the service and read what went wrong, while an orchestrator
  * healthcheck fails fast and the container stays reachable for diagnostics.
  *
- * Only `/api/v1/health` is special-cased: it returns `degraded` (HTTP 200) so a
- * liveness probe sees the process is up; readiness returns 503.
+ * Response routing:
+ *   - `/api/*` and `Accept: application/json` → structured JSON 503 (operators,
+ *     probes, SDKs) — includes the error code/stage/hint (and the message;
+ *     stack only in development).
+ *   - everything else (browsers hitting `/`, SPA deep links) → a branded HTML
+ *     "stub" page (503) so the user sees a readable message instead of raw JSON.
+ *   - `/api/v1/health` returns `degraded` (HTTP 200) so a liveness probe sees
+ *     the process is up; readiness returns 503.
+ *
+ * `cleanup` is invoked on SIGINT/SIGTERM to release whatever resources the
+ * (possibly partial) init opened — each step there is expected to be guarded.
  */
 import Fastify, { type FastifyInstance } from 'fastify';
 import { config } from '../../config/index.js';
 import { logger, moduleLogger } from '../../core/logger/index.js';
+import { renderFatalErrorHtml, wantsHtmlPage, type ErrorPageData } from './errorPage.js';
 
 const log = moduleLogger('degraded');
 
@@ -54,11 +64,16 @@ function buildPayload(f: StartupFailure): FailurePayload {
   };
 }
 
-/**
- * Start a minimal Fastify that serves the startup failure on every request.
- * `cleanup` is invoked on SIGINT/SIGTERM to release whatever resources the
- * (possibly partial) init opened — each step there is expected to be guarded.
- */
+function buildPageData(f: StartupFailure): ErrorPageData {
+  const e = f.err as { message?: string } | undefined;
+  return {
+    code: f.code,
+    message: e?.message ?? String(f.err),
+    hint: f.hint,
+    stage: f.stage,
+  };
+}
+
 export async function startDegradedServer(
   failure: StartupFailure,
   cleanup: () => Promise<void>,
@@ -70,6 +85,7 @@ export async function startDegradedServer(
   });
 
   const payload = buildPayload(failure);
+  const html = renderFatalErrorHtml(buildPageData(failure));
 
   // Liveness: process is up (so a liveness probe doesn't restart the container
   // before an operator can read the error).
@@ -87,14 +103,16 @@ export async function startDegradedServer(
     return reply.code(503).send({ status: 'not_ready', ...payload });
   });
 
-  // Everything else → the structured startup error (503).
+  // Browser → HTML stub; API client → JSON. Both 503.
   app.setNotFoundHandler((req, reply) => {
     log.warn({ method: req.method, url: req.url, code: failure.code }, 'request served in degraded mode');
+    if (wantsHtmlPage(req)) return reply.type('text/html; charset=utf-8').code(503).send(html);
     return reply.code(503).send(payload);
   });
 
   app.setErrorHandler((err, req, reply) => {
     log.error({ err, url: req.url }, 'error while handling request in degraded mode');
+    if (wantsHtmlPage(req)) return reply.type('text/html; charset=utf-8').code(503).send(html);
     return reply.code(503).send(payload);
   });
 

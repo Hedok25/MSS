@@ -2,7 +2,7 @@ module.exports = {
   apps: [
     {
       name: 'mss',
-      script: 'dist/index.js',
+      script: 'dist/entry.js',
       instances: 1,
       exec_mode: 'fork',
       // Suppress the `punycode` DEP0040 deprecation noise from transitive deps.
