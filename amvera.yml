@@ -14,6 +14,6 @@ run:
   nodeArguments: null
   command: null
   persistenceMount: /data
-  containerPort: "80"
+  containerPort: 3000
   singleton: false
   zeroDowntime: true
