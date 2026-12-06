@@ -82,7 +82,10 @@ export async function startConfigErrorServer(issues: ConfigIssue[]): Promise<Fas
     return reply.code(503).send(payload);
   });
 
-  await app.listen({ host, port });
+  // Bind to 0.0.0.0: HOST (external route in containers) is not bindable; binding
+  // to it would crash the stub server before it can serve the error page. `host`
+  // (the external hostname, for display) is kept only for the log line below.
+  await app.listen({ host: '0.0.0.0', port });
 
   // eslint-disable-next-line no-console
   console.error(

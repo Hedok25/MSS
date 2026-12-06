@@ -163,7 +163,11 @@ async function main(): Promise<void> {
     workerPool: workerPool.stats(),
   });
 
-  await app.listen({ host: config.HOST, port: config.PORT });
+  // Bind to all interfaces: in containers (Amvera/K8s) the HOST env var is the
+  // external route (e.g. mss-g-diakonov.msk1.amvera.tech), not a bindable local
+  // address — binding to it fails with EADDRNOTAVAIL and crashes the process.
+  // config.HOST is kept only for the displayed URL below.
+  await app.listen({ host: '0.0.0.0', port: config.PORT });
   log.info({ url: `http://${config.HOST}:${config.PORT}` }, 'fastify listening');
 
   // Graceful shutdown.

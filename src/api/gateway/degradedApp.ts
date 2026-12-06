@@ -116,7 +116,8 @@ export async function startDegradedServer(
     return reply.code(503).send(payload);
   });
 
-  await app.listen({ host: config.HOST, port: config.PORT });
+  // Bind to 0.0.0.0 (HOST is the external route in containers, not bindable).
+  await app.listen({ host: '0.0.0.0', port: config.PORT });
 
   logger.warn(
     { url: `http://${config.HOST}:${config.PORT}`, code: failure.code, stage: failure.stage },

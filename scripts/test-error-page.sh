@@ -52,7 +52,10 @@ wait_up() { # port
 ############################ config-error mode (invalid env)
 CE_PORT=9878
 LOG=/tmp/mss-errpage-ce.log; : > "$LOG"
-env -i NODE_ENV=development PORT="$CE_PORT" HOST=127.0.0.1 \
+# HOST set to an EXTERNAL hostname (exactly what Amvera injects) to verify the
+# bind-to-0.0.0.0 fix: the stub must still come up and serve, not crash with
+# EADDRNOTAVAIL. curl targets 127.0.0.1 (covered by the 0.0.0.0 bind).
+env -i NODE_ENV=development PORT="$CE_PORT" HOST=mss-g-diakonov.msk1.amvera.tech \
   PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}" HOME="${HOME:-/tmp}" \
   node dist/entry.js >"$LOG" 2>&1 &
 CE_PID=$!
