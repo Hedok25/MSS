@@ -10,6 +10,7 @@
 import { MpHttpClient } from '../mp/httpClient.js';
 import { mpRepository, type MpUpsertRow } from '../mp/MpRepository.js';
 import { mpCredentialsLoader } from '../mp/MpCredentialsLoader.js';
+import { tokenService } from '../../security/TokenService.js';
 import { moduleLogger } from '../../core/logger/index.js';
 import type { Marketplace } from '../../config/index.js';
 import type { MarketplaceConnector } from '../mp/Connector.js';
@@ -50,11 +51,12 @@ export class OzonAdapter implements MarketplaceConnector {
     this.client = new MpHttpClient({
       marketplace: this.mp,
       baseURL: BASE_URL,
-      headers: () => {
-        const c = mpCredentialsLoader.get().ozon;
+      headers: async () => {
+        const creds = await tokenService.getActiveCreds('ozon');
+        const fallback = mpCredentialsLoader.get().ozon;
         return {
-          'Client-Id': c?.clientId ?? '',
-          'Api-Key': c?.apiKey ?? '',
+          'Client-Id': creds?.client_id ?? fallback?.clientId ?? '',
+          'Api-Key': creds?.api_key ?? fallback?.apiKey ?? '',
           'Content-Type': 'application/json',
         };
       },

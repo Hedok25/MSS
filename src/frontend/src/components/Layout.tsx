@@ -1,7 +1,8 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { Layout as AntdLayout, Menu, theme, Avatar, Dropdown, Space, Typography } from 'antd';
 import {
   DashboardOutlined,
+  KeyOutlined,
   TableOutlined,
   TeamOutlined,
   SettingOutlined,
@@ -11,6 +12,7 @@ import {
 } from '@ant-design/icons';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../store/auth';
+import { useMeta } from '../store/meta';
 
 const { Header, Sider, Content } = AntdLayout;
 const { Text } = Typography;
@@ -24,7 +26,12 @@ export default function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout } = useAuth();
+  const { projectName, load: loadMeta } = useMeta();
   const { token: { colorBgContainer } } = theme.useToken();
+
+  useEffect(() => {
+    void loadMeta();
+  }, [loadMeta]);
 
   const items = useMemo(() => {
     const base = [
@@ -32,11 +39,19 @@ export default function Layout() {
       { key: '/data', icon: <TableOutlined />, label: <Link to="/data">Данные МП</Link> },
       { key: '/reports', icon: <FileTextOutlined />, label: <Link to="/reports">Отчёты</Link> },
     ];
+    const tokensItem = {
+      key: '/tokens',
+      icon: <KeyOutlined />,
+      label: <Link to="/tokens">Токены</Link>,
+    };
     const admin = [
       { key: '/users', icon: <TeamOutlined />, label: <Link to="/users">Пользователи</Link> },
       { key: '/settings', icon: <SettingOutlined />, label: <Link to="/settings">Настройки</Link> },
     ];
-    return user?.role === 'OWNER' ? [...base, ...admin] : base;
+    const tokenRoles = ['OWNER', 'ADMIN', 'DIRECTOR'];
+    const showTokens = !!user && tokenRoles.includes(user.role);
+    const showAdmin = user?.role === 'OWNER';
+    return [...base, ...(showTokens ? [tokensItem] : []), ...(showAdmin ? admin : [])];
   }, [user?.role]);
 
   const selected = useMemo(() => {
@@ -54,7 +69,7 @@ export default function Layout() {
         style={{ background: '#001529' }}
       >
         <div style={{ color: '#fff', textAlign: 'center', padding: '16px 0', fontWeight: 600 }}>
-          MP Analytics
+          {projectName}
         </div>
         <Menu
           theme="dark"

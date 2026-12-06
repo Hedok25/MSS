@@ -11,6 +11,7 @@ const LoginPage = lazy(() => import('./pages/LoginPage'));
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
 const DataTablePage = lazy(() => import('./pages/DataTablePage'));
 const UsersPage = lazy(() => import('./pages/UsersPage'));
+const TokensPage = lazy(() => import('./pages/TokensPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const ReportsPage = lazy(() => import('./pages/ReportsPage'));
 
@@ -51,6 +52,14 @@ export default function AppRoutes() {
             element={
               <PrivateRoute roles={['OWNER']}>
                 <UsersPage />
+              </PrivateRoute>
+            }
+          />
+          <Route
+            path="/tokens"
+            element={
+              <PrivateRoute roles={['OWNER', 'ADMIN', 'DIRECTOR']}>
+                <TokensPage />
               </PrivateRoute>
             }
           />

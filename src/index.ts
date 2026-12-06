@@ -37,6 +37,8 @@ import { metricsRoutes } from './api/metrics/routes.js';
 import { crudRoutes } from './api/crud/BaseCrudController.js';
 import { sellerRoutes } from './api/seller/routes.js';
 import { adminUsersRoutes } from './api/admin/usersRoutes.js';
+import { tokenRoutes } from './api/admin/tokenRoutes.js';
+import { metaRoutes } from './api/meta.js';
 import { adminSchedulesRoutes } from './api/admin/schedulesRoutes.js';
 import { replicationLag, queueDepth } from './core/metrics/index.js';
 import { startDegradedServer, type StartupFailure } from './api/gateway/degradedApp.js';
@@ -150,10 +152,12 @@ async function main(): Promise<void> {
   // createApp; here we only add the domain modules.
   const app = await createApp({
     routePlugins: [
+      metaRoutes,
       metricsRoutes,
       crudRoutes,
       sellerRoutes,
       adminUsersRoutes,
+      tokenRoutes,
       adminSchedulesRoutes,
     ],
   });

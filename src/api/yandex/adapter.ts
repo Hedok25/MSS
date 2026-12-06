@@ -10,6 +10,7 @@
 import { MpHttpClient } from '../mp/httpClient.js';
 import { mpRepository, type MpUpsertRow } from '../mp/MpRepository.js';
 import { mpCredentialsLoader } from '../mp/MpCredentialsLoader.js';
+import { tokenService } from '../../security/TokenService.js';
 import { moduleLogger } from '../../core/logger/index.js';
 import type { Marketplace } from '../../config/index.js';
 import type { MarketplaceConnector } from '../mp/Connector.js';
@@ -50,18 +51,20 @@ export class YandexAdapter implements MarketplaceConnector {
     this.client = new MpHttpClient({
       marketplace: this.mp,
       baseURL: BASE_URL,
-      headers: () => {
-        const c = mpCredentialsLoader.get().yandex;
+      headers: async () => {
+        const creds = await tokenService.getActiveCreds('yandex');
+        const token = creds?.token ?? mpCredentialsLoader.get().yandex?.token ?? '';
         return {
-          Authorization: `Bearer ${c?.token ?? ''}`,
+          Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         };
       },
     });
   }
 
-  private campaignId(): string {
-    return mpCredentialsLoader.get().yandex?.campaignId ?? '';
+  private async campaignId(): Promise<string> {
+    const creds = await tokenService.getActiveCreds('yandex');
+    return creds?.campaign_id ?? mpCredentialsLoader.get().yandex?.campaignId ?? '';
   }
 
   async fetchAndSave(): Promise<{ orders: number; stocks: number }> {
@@ -72,7 +75,7 @@ export class YandexAdapter implements MarketplaceConnector {
   }
 
   private async fetchOrders(): Promise<number> {
-    const cid = this.campaignId();
+    const cid = await this.campaignId();
     if (!cid) return 0;
     const res = await this.client.get<YaOrdersResponse>(
       `/v2/campaigns/${cid}/orders`,
@@ -92,7 +95,7 @@ export class YandexAdapter implements MarketplaceConnector {
   }
 
   private async fetchStocks(): Promise<number> {
-    const cid = this.campaignId();
+    const cid = await this.campaignId();
     if (!cid) return 0;
     const res = await this.client.get<YaOffersResponse>(
       `/v2/campaigns/${cid}/offers`,

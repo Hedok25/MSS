@@ -12,20 +12,22 @@ import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios';
 import { config } from '../../config/index.js';
 import { moduleLogger } from '../../core/logger/index.js';
 import { postgres } from '../../database/PostgresManager.js';
+import { currentActor } from '../../core/requestContext.js';
 
 const log = moduleLogger('httpClient');
 
 export interface HttpClientOptions {
   marketplace: string;
   baseURL: string;
-  /** Header factory called per request — keeps the token source pluggable. */
-  headers?: () => Record<string, string>;
+  /** Header factory called per request — keeps the token source pluggable.
+   * Async so adapters can fetch a fresh token from TokenService on demand. */
+  headers?: () => Record<string, string> | Promise<Record<string, string>>;
 }
 
 export class MpHttpClient {
   private axios: AxiosInstance;
   private mp: string;
-  private headerFactory: (() => Record<string, string>) | undefined;
+  private headerFactory: (() => Record<string, string> | Promise<Record<string, string>>) | undefined;
 
   constructor(opts: HttpClientOptions) {
     this.mp = opts.marketplace;
@@ -51,7 +53,15 @@ export class MpHttpClient {
   }
 
   private async request<T>(cfg: AxiosRequestConfig): Promise<T> {
-    const headers = this.headerFactory ? this.headerFactory() : {};
+    const baseHeaders = this.headerFactory ? await this.headerFactory() : {};
+    // Attribution headers sent on every outbound MP/proxyAPI call so external
+    // services can track which project + which user/process made the request.
+    const headers: Record<string, string> = {
+      'X-Project-Id': config.PROJECT_ID,
+      ...baseHeaders,
+    };
+    const actor = currentActor();
+    if (actor) headers['X-Request-Actor'] = actor;
     const maxAttempts = 3;
     let lastError: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {

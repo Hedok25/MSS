@@ -16,6 +16,7 @@ import { authService, AuthError } from './AuthService.js';
 import { moduleLogger } from '../core/logger/index.js';
 import type { JwtPayload, Permissions, RoleName } from '../shared/types.js';
 import type { Marketplace } from '../config/index.js';
+import { setActor } from '../core/requestContext.js';
 
 const log = moduleLogger('RbacMiddleware');
 
@@ -155,6 +156,9 @@ export function rbac(opts: RbacOptions = {}) {
     }
 
     req.user = ctx;
+    // Propagate the actor (user id) to outbound MP/proxyAPI calls via
+    // AsyncLocalStorage — MpHttpClient sends it as X-Request-Actor.
+    setActor(`user:${ctx.id}`);
 
     // Role gate
     if (opts.roles && !opts.roles.includes(ctx.role)) {

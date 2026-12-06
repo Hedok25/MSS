@@ -65,6 +65,20 @@ export const configSchema = z.object({
 
   MP_HTTP_PROXY: z.string().optional().default(''),
 
+  // Project identity — each subdivision (structure) may carry its own name
+  // (shown in the UI header/login) and a stable id sent on outbound MP/proxyAPI
+  // calls for request attribution (who / which process made the call) on the
+  // external side. Set PROJECT_ID per subdivision for tracking.
+  PROJECT_NAME: z.string().min(1).default('MSS'),
+  PROJECT_ID: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]+$/, 'PROJECT_ID must be alphanumeric / dash / underscore')
+    .default('mss-default'),
+  // Base URL of the proxyAPI microservice (handles MP errors / validation /
+  // rate limits). When set, the proxyAPI token is auto-obtained from
+  // `<PROXY_API_BASE_URL>/api/v1/auth/login` using stored email+password.
+  PROXY_API_BASE_URL: z.string().optional().default(''),
+
   GOOGLE_SERVICE_ACCOUNT_PATH: z
     .string()
     .default('/data/mss/google/service-account.json'),

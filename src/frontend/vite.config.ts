@@ -19,8 +19,16 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined;
-          // antd pulls in @ant-design/* and dozens of rc-* widgets — group them.
-          if (id.includes('/antd/') || id.includes('@ant-design/') || id.includes('/rc-')) return 'antd-vendor';
+          // @ant-design/icons is a large SVG icon set — split it out so it
+          // loads in parallel with antd and the antd-vendor chunk stays under
+          // the size limit.
+          if (id.includes('@ant-design/icons')) return 'antd-icons';
+          // antd's rc-* widget internals (rc-table, rc-picker, rc-field-form,
+          // rc-tree, …) — a big shared substrate; keep them in their own
+          // parallel-fetched chunk rather than bloating antd-vendor.
+          if (id.includes('/rc-')) return 'rc-vendor';
+          // antd itself + the remaining @ant-design/* helpers (cssinjs, colors).
+          if (id.includes('/antd/') || id.includes('@ant-design/')) return 'antd-vendor';
           // recharts depends on d3-* modules; bundle together as the "charts" chunk.
           if (id.includes('/recharts/') || id.includes('/d3-') || id.includes('/victory/')) return 'charts';
           // react core + router: preloaded on every page, keep them in one stable chunk.

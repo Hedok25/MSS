@@ -13,6 +13,7 @@
 import { MpHttpClient } from '../mp/httpClient.js';
 import { mpRepository, type MpUpsertRow } from '../mp/MpRepository.js';
 import { mpCredentialsLoader } from '../mp/MpCredentialsLoader.js';
+import { tokenService } from '../../security/TokenService.js';
 import { moduleLogger } from '../../core/logger/index.js';
 import type { Marketplace } from '../../config/index.js';
 import type { MarketplaceConnector } from '../mp/Connector.js';
@@ -48,16 +49,18 @@ export class WbAdapter implements MarketplaceConnector {
     this.ordersClient = new MpHttpClient({
       marketplace: this.mp,
       baseURL: ORDERS_URL,
-      headers: () => {
-        const token = mpCredentialsLoader.get().wb?.token ?? '';
+      headers: async () => {
+        const creds = await tokenService.getActiveCreds('wb', 'statistics');
+        const token = creds?.token ?? mpCredentialsLoader.get().wb?.token ?? '';
         return { Authorization: `Bearer ${token}` };
       },
     });
     this.stocksClient = new MpHttpClient({
       marketplace: this.mp,
       baseURL: STOCKS_URL,
-      headers: () => {
-        const token = mpCredentialsLoader.get().wb?.token ?? '';
+      headers: async () => {
+        const creds = await tokenService.getActiveCreds('wb', 'suppliers');
+        const token = creds?.token ?? mpCredentialsLoader.get().wb?.token ?? '';
         return { Authorization: `Bearer ${token}` };
       },
     });
