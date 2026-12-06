@@ -9,7 +9,7 @@ build:
   artifacts:
     "*": /
 run:
-  scriptName: dist/index.js
+  scriptName: dist/entry.js
   scriptArguments: null
   nodeArguments: null
   command: null
