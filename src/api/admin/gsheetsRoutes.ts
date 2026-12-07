@@ -73,6 +73,14 @@ export const gsheetsRoutes: FastifyPluginCallback = (app: FastifyInstance, _opts
     return reply.send({ ok: true });
   });
 
+  app.delete('/api/v1/admin/gsheets/service-accounts/:key', async (req, reply) => {
+    const { key } = req.params as { key: string };
+    // ON DELETE CASCADE drops this account's sheets + ranges automatically.
+    await postgres.query('DELETE FROM gsheets_service_accounts WHERE unique_key = $1', [key]);
+    googleSheetsClient.invalidate();
+    return reply.send({ ok: true });
+  });
+
   // ---- sheets ----
   app.get('/api/v1/admin/gsheets/sheets', async (_req, reply) => {
     const data = await postgres.many(
@@ -108,6 +116,14 @@ export const gsheetsRoutes: FastifyPluginCallback = (app: FastifyInstance, _opts
     return reply.send({ ok: true });
   });
 
+  app.delete('/api/v1/admin/gsheets/sheets/:key', async (req, reply) => {
+    const { key } = req.params as { key: string };
+    // Cascade drops this sheet's ranges automatically.
+    await postgres.query('DELETE FROM gsheets_sheets WHERE unique_key = $1', [key]);
+    googleSheetsClient.invalidate(key);
+    return reply.send({ ok: true });
+  });
+
   // ---- ranges ----
   app.get('/api/v1/admin/gsheets/ranges', async (_req, reply) => {
     const data = await postgres.many(
@@ -137,6 +153,13 @@ export const gsheetsRoutes: FastifyPluginCallback = (app: FastifyInstance, _opts
          updated_at=now()`,
       [sh.id, key, parsed.data.range, parsed.data.name],
     );
+    googleSheetsClient.invalidate();
+    return reply.send({ ok: true });
+  });
+
+  app.delete('/api/v1/admin/gsheets/ranges/:key', async (req, reply) => {
+    const { key } = req.params as { key: string };
+    await postgres.query('DELETE FROM gsheets_ranges WHERE unique_key = $1', [key]);
     googleSheetsClient.invalidate();
     return reply.send({ ok: true });
   });

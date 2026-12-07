@@ -79,10 +79,16 @@ export class QueueService {
     });
   }
 
-  /** Mark a job DONE, or FAILED if attempts exceeded. */
+  /**
+   * Mark a job DONE, or FAILED if attempts exceeded. On a final outcome (DONE or
+   * fully-exhausted FAILED) the result is mirrored onto the owning schedule row
+   * (last_run_at / last_status / last_error) so the admin panel can show the
+   * last run + a success/fail badge and the crash reason. Transient retries
+   * (status='PENDING' after a non-final failure) do NOT flip the schedule.
+   */
   async complete(jobId: string, error?: string | null): Promise<void> {
     if (error) {
-      await postgres.query(
+      const res = await postgres.query<{ status: string; task_name: string }>(
         `
         UPDATE job_queue
            SET status      = CASE WHEN attempts >= max_attempts THEN 'FAILED' ELSE 'PENDING' END,
@@ -91,33 +97,61 @@ export class QueueService {
                locked_by   = NULL,
                locked_until = NULL
          WHERE id = $1
+         RETURNING status, task_name
         `,
         [jobId, error],
       );
-      // Move to dead-letter when fully exhausted.
-      await postgres.query(
-        `
-        INSERT INTO job_dead_letter (task_name, payload, attempts, error, original_id)
-        SELECT task_name, payload, attempts, error, id
-          FROM job_queue
-         WHERE id = $1 AND status = 'FAILED'
-        ON CONFLICT DO NOTHING
-        `,
-        [jobId],
-      );
-      log.warn({ jobId, error }, 'job failed');
+      const row = res.rows[0];
+      if (row?.status === 'FAILED') {
+        // Move to dead-letter when fully exhausted.
+        await postgres.query(
+          `
+          INSERT INTO job_dead_letter (task_name, payload, attempts, error, original_id)
+          SELECT task_name, payload, attempts, error, id
+            FROM job_queue
+           WHERE id = $1 AND status = 'FAILED'
+          ON CONFLICT DO NOTHING
+          `,
+          [jobId],
+        );
+        // Task 1 — persist the crash onto the schedule so it's visible in the UI.
+        await this.markSchedule(row.task_name, 'FAILED', error);
+        log.warn({ jobId, error, task_name: row.task_name }, 'job failed');
+      } else {
+        log.warn({ jobId, error, task_name: row?.task_name }, 'job failed — will retry');
+      }
     } else {
-      await postgres.query(
+      const res = await postgres.query<{ task_name: string }>(
         `
         UPDATE job_queue
            SET status = 'DONE', error = NULL, finished_at = now(),
                locked_by = NULL, locked_until = NULL
          WHERE id = $1
+         RETURNING task_name
         `,
         [jobId],
       );
-      log.debug({ jobId }, 'job done');
+      const row = res.rows[0];
+      if (row) await this.markSchedule(row.task_name, 'DONE', null);
+      log.debug({ jobId, task_name: row?.task_name }, 'job done');
     }
+  }
+
+  /**
+   * Mirror a job's final outcome onto its owning schedule row (Tasks 1 + 2):
+   * last_run_at, last_status (DONE/FAILED) and last_error. No-op when the
+   * task_name has no schedule row (e.g. internal `queue:release-stuck`).
+   */
+  private async markSchedule(taskName: string, status: 'DONE' | 'FAILED', error: string | null): Promise<void> {
+    await postgres.query(
+      `UPDATE schedules
+          SET last_run_at = now(),
+              last_status = $2,
+              last_error  = $3,
+              updated_at  = now()
+        WHERE task_name = $1`,
+      [taskName, status, error],
+    );
   }
 
   /**

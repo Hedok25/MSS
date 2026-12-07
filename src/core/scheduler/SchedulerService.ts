@@ -27,6 +27,9 @@ interface ScheduleRow {
   cron_expression: string;
   is_active: boolean;
   payload: unknown;
+  last_run_at: string | null;
+  last_status: string | null;
+  last_error: string | null;
 }
 
 export class SchedulerService {
@@ -141,7 +144,7 @@ export class SchedulerService {
   /** List every schedule — for the admin panel. */
   async list(): Promise<ScheduleRow[]> {
     return postgres.many<ScheduleRow>(
-      'SELECT id, task_name, cron_expression, is_active, payload, last_run_at, last_status FROM schedules ORDER BY task_name',
+      'SELECT id, task_name, cron_expression, is_active, payload, last_run_at, last_status, last_error FROM schedules ORDER BY task_name',
     );
   }
 
