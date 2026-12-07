@@ -59,26 +59,40 @@ VALUES ('proxy_api', 'ProxyAPI', '', '', 15000,
         'Прокси-сервис маркетплейсов: валидация токенов, логин, логи')
 ON CONFLICT (api_kind) DO NOTHING;
 
+-- One INSERT...SELECT per row (no JOIN): the proxy_api id is looked up in the
+-- FROM clause. ON CONFLICT keeps it idempotent on re-runs.
 INSERT INTO external_api_endpoints (api_id, code, method, path, label, comment)
-SELECT a.id, v.code, v.method, v.path, v.label, v.comment
-FROM external_apis a
-JOIN (VALUES
-  ('auth_me'::text,    'GET'::text, '/auth/me'::text,  'Проверка токена'::text, 'GET /auth/me — валидация access-токена'::text),
-  ('auth_login'::text, 'POST'::text,'/auth/login'::text,'Авторизация'::text,    'POST /auth/login — логин по email/password, возвращает access_token'::text),
-  ('logs_list'::text,  'GET'::text, '/logs'::text,      'Логи ProxyAPI'::text,  'GET /logs?limit=500 — последние логи сервиса'::text)
-) AS v(code, method, path, label, comment)
-WHERE a.api_kind = 'proxy_api'
+SELECT id, 'auth_me', 'GET', '/auth/me', 'Проверка токена',
+       'GET /auth/me — валидация access-токена'
+FROM external_apis WHERE api_kind = 'proxy_api'
+ON CONFLICT (api_id, code) DO NOTHING;
+
+INSERT INTO external_api_endpoints (api_id, code, method, path, label, comment)
+SELECT id, 'auth_login', 'POST', '/auth/login', 'Авторизация',
+       'POST /auth/login — логин по email/password, возвращает access_token'
+FROM external_apis WHERE api_kind = 'proxy_api'
+ON CONFLICT (api_id, code) DO NOTHING;
+
+INSERT INTO external_api_endpoints (api_id, code, method, path, label, comment)
+SELECT id, 'logs_list', 'GET', '/logs', 'Логи ProxyAPI',
+       'GET /logs?limit=500 — последние логи сервиса'
+FROM external_apis WHERE api_kind = 'proxy_api'
 ON CONFLICT (api_id, code) DO NOTHING;
 
 INSERT INTO external_api_headers (api_id, header_key, header_value, is_secret, comment)
-SELECT a.id, v.header_key, v.header_value, v.is_secret, v.comment
-FROM external_apis a
-JOIN (VALUES
-  ('Authorization'::text, 'Bearer {{token}}'::text,  true,  'Bearer access-токен — подставляется в рантайме из oAuth-токена пользователя'::text),
-  ('Accept'::text,        'application/json'::text,  false, ''::text),
-  ('Content-Type'::text,  'application/json'::text,  false, ''::text)
-) AS v(header_key, header_value, is_secret, comment)
-WHERE a.api_kind = 'proxy_api'
+SELECT id, 'Authorization', 'Bearer {{token}}', true,
+       'Bearer access-токен — подставляется в рантайме из oAuth-токена пользователя'
+FROM external_apis WHERE api_kind = 'proxy_api'
+ON CONFLICT (api_id, header_key) DO NOTHING;
+
+INSERT INTO external_api_headers (api_id, header_key, header_value, is_secret, comment)
+SELECT id, 'Accept', 'application/json', false, ''
+FROM external_apis WHERE api_kind = 'proxy_api'
+ON CONFLICT (api_id, header_key) DO NOTHING;
+
+INSERT INTO external_api_headers (api_id, header_key, header_value, is_secret, comment)
+SELECT id, 'Content-Type', 'application/json', false, ''
+FROM external_apis WHERE api_kind = 'proxy_api'
 ON CONFLICT (api_id, header_key) DO NOTHING;
 
 -- Cron: sync ProxyAPI logs into a Google Sheet every 5 minutes (Task 6).
