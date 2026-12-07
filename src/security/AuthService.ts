@@ -174,7 +174,21 @@ export class AuthService {
 
   /** Verify an access token (used by the JWT middleware). */
   verifyAccessToken(token: string): JwtPayload {
-    const payload = jwt.verify(token, config.JWT_SECRET) as JwtPayload;
+    let payload: JwtPayload;
+    try {
+      payload = jwt.verify(token, config.JWT_SECRET) as JwtPayload;
+    } catch (err) {
+      // jwt.verify throws TokenExpiredError / JsonWebTokenError / NotBeforeError.
+      // Translate them into AuthError so the RBAC middleware returns a clean 401
+      // with a descriptive message — instead of logging an ERROR for an expected
+      // client-side condition (an expired or malformed bearer token).
+      if (err instanceof Error) {
+        if (err.name === 'TokenExpiredError') throw new AuthError('token expired');
+        if (err.name === 'JsonWebTokenError') throw new AuthError('invalid token');
+        if (err.name === 'NotBeforeError') throw new AuthError('token not active');
+      }
+      throw new AuthError('token verification failed');
+    }
     if (payload.type !== 'access') throw new AuthError('not an access token');
     return payload;
   }

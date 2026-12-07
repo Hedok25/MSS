@@ -89,10 +89,22 @@ function normalize(raw: unknown): ProxyApiConfig {
   };
   // Env fallback when no DB url is set yet.
   if (!cfg.external_url && config.PROXY_API_BASE_URL) {
-    cfg.external_url = config.PROXY_API_BASE_URL.replace(/\/$/, '');
+    cfg.external_url = config.PROXY_API_BASE_URL;
   }
   if (!cfg.internal_url) cfg.internal_url = cfg.external_url;
+  // Ensure a scheme so axios gets a valid URL — a bare internal hostname like
+  // "run-msapimp" or "run-msapimp:8080" gets http://; an explicit https:// is
+  // preserved. Also strips trailing slashes (the client appends the path).
+  cfg.external_url = ensureScheme(cfg.external_url);
+  cfg.internal_url = ensureScheme(cfg.internal_url);
   return cfg;
+}
+
+function ensureScheme(url: string): string {
+  if (!url) return url;
+  const u = url.trim();
+  if (!/^https?:\/\//i.test(u)) return `http://${u}`.replace(/\/+$/, '');
+  return u.replace(/\/+$/, '');
 }
 
 class AppConfigService {
