@@ -3,8 +3,8 @@
  *
  * Visible to OWNER, ADMIN, DIRECTOR only. Temporary tokens (is_temporary) are
  * never listed (they are obtained from MP APIs for short-lived branch access
- * and stored just for reuse — not for the UI). The credential payload is
- * encrypted at rest by TokenService; only metadata is returned.
+ * and stored just for reuse — not for the UI). The header map (mp_tokens.headers)
+ * is encrypted at rest by TokenService; only metadata is returned.
  *
  *  - GET    /api/v1/admin/tokens         list (metadata, no temp)
  *  - POST   /api/v1/admin/tokens         create
@@ -31,7 +31,7 @@ const tokenSchema = z.object({
   access_branch: nullableString,
   access_type: nullableString,
   expires_at: nullableString,
-  credentials: z.record(z.string()),
+  headers: z.record(z.string()),
   is_temporary: z.boolean().optional(),
 });
 

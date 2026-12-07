@@ -1,28 +1,29 @@
 /**
  * ExternalApiRepository — DB-backed catalog of external APIs (Tasks 1 + 2).
  *
- * Replaces the hardcoded URLs / header shapes / endpoint paths that used to live
- * in `settings.proxy_api`. Now each external API (proxy_api, wb, ozon, ...) is a
- * row in `external_apis`, with child rows for its endpoints
- * (`external_api_endpoints`) and header templates (`external_api_headers`).
+ * Each external API (proxy_api, wb, ozon, ...) is a row in `external_apis`, with
+ * child rows for its endpoints (`external_api_endpoints`) and STATIC header
+ * templates (`external_api_headers`). The auth header itself is NOT a template
+ * anymore — it comes from the token row (mp_tokens.headers) at request time.
  *
  * Business code asks for a fully-resolved spec by `api_kind`:
  *
  *   const spec = await externalApiRepository.getSpec('proxy_api');
  *   if (!spec) { ...not configured... }
  *   const url = externalApiRepository.resolveUrl(spec, 'auth_me');
- *   const headers = await externalApiRepository.resolveHeaders(spec, { token });
+ *   const staticHeaders = await externalApiRepository.resolveHeaders(spec);
  *
- * Header value templates support two placeholders:
- *   {{token}}           — substituted with a runtime bearer token from the
- *                         caller. If the caller supplies no token, headers that
- *                         reference {{token}} are SKIPPED (so the same template
- *                         set serves both /auth/me (with token) and /auth/login
- *                         (without)).
+ * `external_apis.base_url` is the sole URL source (internal_url was removed);
+ * it is NOT URL-format-validated — `withScheme` only prepends http:// when the
+ * scheme is missing so axios accepts a bare hostname.
+ *
+ * Header value templates support ONE placeholder:
  *   {{secret:<key>}}    — resolved from `encrypted_secrets` via CryptoService
  *                         (batch-loaded once per request). Lets the admin wire a
- *                         marketplace token into a header without pasting the
- *                         plaintext into the headers table.
+ *                         shared secret into a header without pasting plaintext
+ *                         into the headers table.
+ * Templates referencing {{token}} are SKIPPED by resolveHeaders — the auth
+ * header now lives in the token row, not in the catalog.
  *
  * Specs are cached per api_kind for 60s; `invalidate()` is called on admin upsert.
  */
@@ -59,7 +60,6 @@ export interface ExternalApiSpec {
   apiKind: string;
   name: string;
   baseUrl: string;
-  internalUrl: string;
   timeoutMs: number;
   retries: ExternalApiRetryConfig;
   comment: string;
@@ -72,7 +72,6 @@ export interface ExternalApiInput {
   api_kind: string;
   name: string;
   base_url: string;
-  internal_url?: string;
   timeout_ms: number;
   retries: ExternalApiRetryConfig;
   comment?: string;
@@ -97,7 +96,6 @@ interface ApiRow {
   api_kind: string;
   name: string;
   base_url: string;
-  internal_url: string;
   timeout_ms: number;
   retries: ExternalApiRetryConfig;
   comment: string;
@@ -130,7 +128,7 @@ class ExternalApiRepository {
     if (cached && Date.now() - cached.ts < this.ttlMs) return cached.spec;
 
     const api = await postgres.one<ApiRow>(
-      `SELECT id::text, api_kind, name, base_url, internal_url, timeout_ms, retries, comment, is_active
+      `SELECT id::text, api_kind, name, base_url, timeout_ms, retries, comment, is_active
          FROM external_apis WHERE api_kind = $1 AND is_active = true`,
       [apiKind],
     );
@@ -155,7 +153,6 @@ class ExternalApiRepository {
       apiKind: api.api_kind,
       name: api.name,
       baseUrl: withScheme(api.base_url || config.PROXY_API_BASE_URL || ''),
-      internalUrl: withScheme(api.internal_url || api.base_url || config.PROXY_API_BASE_URL || ''),
       timeoutMs: api.timeout_ms,
       retries: api.retries,
       comment: api.comment,
@@ -177,23 +174,22 @@ class ExternalApiRepository {
     const ep = spec.endpoints.get(code);
     if (!ep) return null;
     if (ep.fullUrlOverride) return withScheme(ep.fullUrlOverride);
-    const base = (spec.internalUrl || spec.baseUrl);
+    const base = spec.baseUrl;
     if (!base) return null;
     return `${base.replace(/\/+$/, '')}${ep.path}`;
   }
 
   /**
-   * Resolve header templates into a plain {key: value} record.
-   * `{{token}}` is substituted from `ctx.token`; headers that reference
-   * `{{token}}` are SKIPPED when no token is supplied. `{{secret:<key>}}` is
-   * resolved (batch) from `encrypted_secrets`; missing secrets become ''.
+   * Resolve the STATIC header templates into a plain {key: value} record.
+   * Templates that reference {{token}} are SKIPPED — the auth header now comes
+   * from the token row (mp_tokens.headers), supplied by the caller at request
+   * time and merged on top of these. {{secret:<key>}} is resolved (batch) from
+   * `encrypted_secrets`; missing secrets become ''.
    */
-  async resolveHeaders(
-    spec: ExternalApiSpec,
-    ctx: { token?: string } = {},
-  ): Promise<Record<string, string>> {
+  async resolveHeaders(spec: ExternalApiSpec): Promise<Record<string, string>> {
     const secretKeys = new Set<string>();
     for (const h of spec.headerTemplates) {
+      if (h.headerValue.includes('{{token}}')) continue; // auth comes from the token row
       for (const m of h.headerValue.matchAll(/\{\{secret:([^}]+)\}\}/g)) {
         if (m[1]) secretKeys.add(m[1]);
       }
@@ -202,13 +198,11 @@ class ExternalApiRepository {
 
     const out: Record<string, string> = {};
     for (const h of spec.headerTemplates) {
-      let val = h.headerValue;
-      if (val.includes('{{token}}')) {
-        if (!ctx.token) continue; // no runtime token → skip the auth header
-        val = val.split('{{token}}').join(ctx.token);
-      }
-      val = val.replace(/\{\{secret:([^}]+)\}\}/g, (_m, k) => secrets[k as string] ?? '');
-      out[h.headerKey] = val;
+      if (h.headerValue.includes('{{token}}')) continue;
+      out[h.headerKey] = h.headerValue.replace(
+        /\{\{secret:([^}]+)\}\}/g,
+        (_m, k) => secrets[k as string] ?? '',
+      );
     }
     return out;
   }
@@ -224,7 +218,7 @@ class ExternalApiRepository {
   /** List every API with its endpoints + headers (admin panel). */
   async listAll(): Promise<unknown[]> {
     const apis = await postgres.many<ApiRow & { id: string }>(
-      `SELECT id::text, api_kind, name, base_url, internal_url, timeout_ms, retries, comment, is_active
+      `SELECT id::text, api_kind, name, base_url, timeout_ms, retries, comment, is_active
          FROM external_apis ORDER BY api_kind`,
     );
     const eps = await postgres.many<EndpointRow & { id: string }>(
@@ -246,14 +240,14 @@ class ExternalApiRepository {
   async upsertSpec(input: ExternalApiInput, updatedBy: number | null): Promise<void> {
     await postgres.transaction(async (c) => {
       const r = await c.query<{ id: string }>(
-        `INSERT INTO external_apis (api_kind, name, base_url, internal_url, timeout_ms, retries, comment)
-         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7)
+        `INSERT INTO external_apis (api_kind, name, base_url, timeout_ms, retries, comment)
+         VALUES ($1,$2,$3,$4,$5::jsonb,$6)
          ON CONFLICT (api_kind) DO UPDATE SET
-           name=EXCLUDED.name, base_url=EXCLUDED.base_url, internal_url=EXCLUDED.internal_url,
+           name=EXCLUDED.name, base_url=EXCLUDED.base_url,
            timeout_ms=EXCLUDED.timeout_ms, retries=EXCLUDED.retries, comment=EXCLUDED.comment,
            updated_at=now()
          RETURNING id::text`,
-        [input.api_kind, input.name, input.base_url, input.internal_url ?? '',
+        [input.api_kind, input.name, input.base_url,
          input.timeout_ms, JSON.stringify(input.retries), input.comment ?? ''],
       );
       const apiId = r.rows[0]?.id;

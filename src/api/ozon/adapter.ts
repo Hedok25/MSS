@@ -52,11 +52,13 @@ export class OzonAdapter implements MarketplaceConnector {
       marketplace: this.mp,
       baseURL: BASE_URL,
       headers: async () => {
-        const creds = await tokenService.getActiveCreds('ozon');
+        // The token row's headers map (mp_tokens.headers) IS the request headers.
+        const h = await tokenService.getActiveHeaders('ozon');
+        if (h) return h;
         const fallback = mpCredentialsLoader.get().ozon;
         return {
-          'Client-Id': creds?.client_id ?? fallback?.clientId ?? '',
-          'Api-Key': creds?.api_key ?? fallback?.apiKey ?? '',
+          'Client-Id': fallback?.clientId ?? '',
+          'Api-Key': fallback?.apiKey ?? '',
           'Content-Type': 'application/json',
         };
       },

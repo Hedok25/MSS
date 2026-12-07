@@ -61,22 +61,20 @@ interface FieldDef {
   password?: boolean;
 }
 
-// Default credential keys per kind — pre-seeded into the "Ключи доступа" rows so
-// the keys the adapters expect (wb:token, ozon:client_id/api_key, …) are filled
-// in correctly. The user can still edit / add extra key-value pairs.
+// Default HTTP header keys per kind — pre-seeded into the "Заголовки" rows so
+// the request headers each MP expects (Authorization, Client-Id/Api-Key, …) are
+// filled in correctly. These headers are stored encrypted in mp_tokens.headers
+// and sent verbatim at request time. The user can edit / add extra header rows.
 const FIELD_DEFS: Record<string, FieldDef[]> = {
-  proxy_api: [
-    { key: 'email', label: 'Email (proxyAPI)' },
-    { key: 'password', label: 'Пароль (proxyAPI)', password: true },
-  ],
-  wb: [{ key: 'token', label: 'Токен WB', password: true }],
+  proxy_api: [{ key: 'Authorization', label: 'Authorization' }],
+  wb: [{ key: 'Authorization', label: 'Authorization' }],
   yandex: [
-    { key: 'token', label: 'Токен Yandex', password: true },
+    { key: 'Authorization', label: 'Authorization' },
     { key: 'campaign_id', label: 'Campaign ID' },
   ],
   ozon: [
-    { key: 'client_id', label: 'Client ID' },
-    { key: 'api_key', label: 'API Key', password: true },
+    { key: 'Client-Id', label: 'Client-Id' },
+    { key: 'Api-Key', label: 'Api-Key' },
   ],
 };
 
@@ -188,10 +186,11 @@ export default function TokensPage() {
     const connectorId = connectorForKind(v.kind);
     const expiresAt = v.expires_at ? v.expires_at.toISOString() : null;
 
-    // Build the credentials JSON object from the key/value rows (skip empties).
-    const credentials: Record<string, string> = {};
+    // Build the headers map (header_key → header_value) from the key/value rows
+    // (skip empties). Stored encrypted in mp_tokens.headers, sent verbatim.
+    const headers: Record<string, string> = {};
     for (const c of v.creds ?? []) {
-      if (c.key && c.value) credentials[c.key] = c.value;
+      if (c.key && c.value) headers[c.key] = c.value;
     }
 
     // Each non-empty "Доступ" row becomes its own token (the schema stores one
@@ -209,9 +208,9 @@ export default function TokensPage() {
           access_type: accessRows[0]?.type ?? null,
           expires_at: expiresAt,
         };
-        // On edit, credentials are optional — omit when no value was filled so the
-        // stored (encrypted) payload is preserved.
-        if (Object.keys(credentials).length > 0) patch.credentials = credentials;
+        // On edit, headers are optional — omit when no value was filled so the
+        // stored (encrypted) headers map is preserved.
+        if (Object.keys(headers).length > 0) patch.headers = headers;
         await api.patch(`/admin/tokens/${editing.id}`, patch);
         message.success('Токен обновлён');
       } else {
@@ -226,7 +225,7 @@ export default function TokensPage() {
               access_branch: a.branch ?? null,
               access_type: a.type ?? null,
               expires_at: expiresAt,
-              credentials,
+              headers,
             }),
           ),
         );
@@ -387,12 +386,12 @@ export default function TokensPage() {
             <DatePicker showTime style={{ width: '100%' }} />
           </Form.Item>
 
-          {/* Ключи доступа (Header Key / Value) — динамические строки, предзаполнены по типу. */}
+          {/* Заголовки запроса (Header Key / Value) — динамические строки, предзаполнены по типу. */}
           <Form.List name="creds">
             {(fields, { add, remove }) => (
               <>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <Text>Ключи доступа (Header Key / Value)</Text>
+                  <Text>Заголовки запроса (Header Key / Value)</Text>
                   <Button type="text" size="small" icon={<PlusOutlined />} onClick={() => add({ key: '', value: '' })} />
                 </div>
                 {fields.map(({ key, name }) => (

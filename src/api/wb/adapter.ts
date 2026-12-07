@@ -50,8 +50,9 @@ export class WbAdapter implements MarketplaceConnector {
       marketplace: this.mp,
       baseURL: ORDERS_URL,
       headers: async () => {
-        const creds = await tokenService.getActiveCreds('wb', 'statistics');
-        const token = creds?.token ?? mpCredentialsLoader.get().wb?.token ?? '';
+        const h = await tokenService.getActiveHeaders('wb', 'statistics');
+        if (h) return h;
+        const token = mpCredentialsLoader.get().wb?.token ?? '';
         return { Authorization: `Bearer ${token}` };
       },
     });
@@ -59,8 +60,9 @@ export class WbAdapter implements MarketplaceConnector {
       marketplace: this.mp,
       baseURL: STOCKS_URL,
       headers: async () => {
-        const creds = await tokenService.getActiveCreds('wb', 'suppliers');
-        const token = creds?.token ?? mpCredentialsLoader.get().wb?.token ?? '';
+        const h = await tokenService.getActiveHeaders('wb', 'suppliers');
+        if (h) return h;
+        const token = mpCredentialsLoader.get().wb?.token ?? '';
         return { Authorization: `Bearer ${token}` };
       },
     });

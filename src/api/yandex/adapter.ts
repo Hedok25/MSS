@@ -52,8 +52,10 @@ export class YandexAdapter implements MarketplaceConnector {
       marketplace: this.mp,
       baseURL: BASE_URL,
       headers: async () => {
-        const creds = await tokenService.getActiveCreds('yandex');
-        const token = creds?.token ?? mpCredentialsLoader.get().yandex?.token ?? '';
+        // The token row's headers map (mp_tokens.headers) IS the request headers.
+        const h = await tokenService.getActiveHeaders('yandex');
+        if (h) return h;
+        const token = mpCredentialsLoader.get().yandex?.token ?? '';
         return {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
@@ -63,8 +65,9 @@ export class YandexAdapter implements MarketplaceConnector {
   }
 
   private async campaignId(): Promise<string> {
-    const creds = await tokenService.getActiveCreds('yandex');
-    return creds?.campaign_id ?? mpCredentialsLoader.get().yandex?.campaignId ?? '';
+    // campaign_id lives in the token's headers map as a non-header param.
+    const h = await tokenService.getActiveHeaders('yandex');
+    return h?.campaign_id ?? mpCredentialsLoader.get().yandex?.campaignId ?? '';
   }
 
   async fetchAndSave(): Promise<{ orders: number; stocks: number }> {

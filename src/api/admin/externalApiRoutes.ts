@@ -36,7 +36,6 @@ const headerSchema = z.object({
 const upsertSchema = z.object({
   name: z.string().min(1),
   base_url: z.string().default(''),
-  internal_url: z.string().optional().default(''),
   timeout_ms: z.number().int().positive().default(15000),
   retries: z.object({
     max_attempts: z.number().int().min(1),

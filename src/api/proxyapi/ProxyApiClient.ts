@@ -1,13 +1,13 @@
 /**
  * ProxyApiClient — HTTP client for the ProxyAPI microservice.
  *
- * NOTHING is hardcoded here. The base URL, endpoint paths (/auth/me, /auth/login,
- * /logs), request timeout, retry policy and header templates all come from the
- * `external_apis` catalog (Tasks 1 + 2) via ExternalApiRepository. The caller
- * passes only the runtime bits: a bearer token (for /auth/me and /logs) or an
- * email/password pair (for /auth/login). Header templates — including the
- * `Authorization: Bearer {{token}}` shape — live in `external_api_headers` and
- * are resolved by the repository; this class never builds an auth header itself.
+ * NOTHING is hardcoded here. The base URL, endpoint paths (/auth/me, /logs),
+ * request timeout, retry policy and static header templates all come from the
+ * `external_apis` catalog via ExternalApiRepository. The caller supplies the
+ * runtime header map (the user-entered Authorization header etc., decrypted
+ * from mp_tokens.headers); this class merges it with the static templates from
+ * external_api_headers (Accept / Content-Type — anything NOT referencing
+ * {{token}}, since auth now comes from the token row) and sends the request.
  *
  * Error handling (unchanged contract):
  *  - 5xx and network/timeout errors → retried with exponential backoff
@@ -15,8 +15,6 @@
  *    the last HTTP response is returned (5xx) or an ok:false result (network).
  *  - 4xx → returned to the caller verbatim (no retry); the caller decides.
  *  - Invalid JSON body → body is null, bodyText retained for logging.
- *  - Secrets are never logged: the request body (email/password) is never passed
- *    to the logger; response bodies are sanitised by the caller via safeBody().
  */
 import axios, { type AxiosRequestConfig } from 'axios';
 import { externalApiRepository, type ExternalApiSpec } from '../../core/external/ExternalApiRepository.js';
@@ -38,31 +36,36 @@ export interface ProxyApiResult {
 }
 
 class ProxyApiClient {
-  /** GET /auth/me — validate the given bearer token. */
-  async getMe(token: string): Promise<ProxyApiResult> {
+  /** GET /auth/me — validate using the token's stored header map. */
+  async getMe(headers: Record<string, string>): Promise<ProxyApiResult> {
     const { spec, url } = await this.resolve('auth_me');
     if (!spec || !url) return this.unconfigured('auth_me');
-    const headers = await externalApiRepository.resolveHeaders(spec, { token });
-    return this.request('GET', url, spec, { headers });
-  }
-
-  /** POST /auth/login — email/password are sent in the body and NEVER logged. */
-  async login(email: string, password: string): Promise<ProxyApiResult> {
-    const { spec, url } = await this.resolve('auth_login');
-    if (!spec || !url) return this.unconfigured('auth_login');
-    // No {{token}} available at login time → the Authorization template is skipped
-    // automatically; Accept/Content-Type templates still apply.
-    const headers = await externalApiRepository.resolveHeaders(spec, {});
-    return this.request('POST', url, spec, { headers, data: { email, password } });
+    const finalHeaders = await this.mergeHeaders(spec, headers);
+    return this.request('GET', url, spec, { headers: finalHeaders });
   }
 
   /** GET /logs?limit=N — latest log entries (Task 6). */
-  async getLogs(token: string, limit: number): Promise<ProxyApiResult> {
+  async getLogs(headers: Record<string, string>, limit: number): Promise<ProxyApiResult> {
     const { spec, url } = await this.resolve('logs_list');
     if (!spec || !url) return this.unconfigured('logs_list');
     const finalUrl = url.includes('?') ? `${url}&limit=${limit}` : `${url}?limit=${limit}`;
-    const headers = await externalApiRepository.resolveHeaders(spec, { token });
-    return this.request('GET', finalUrl, spec, { headers });
+    const finalHeaders = await this.mergeHeaders(spec, headers);
+    return this.request('GET', finalUrl, spec, { headers: finalHeaders });
+  }
+
+  /**
+   * Merge the token's runtime header map (from mp_tokens.headers) on top of the
+   * static templates from external_api_headers (Accept / Content-Type and any
+   * {{secret:...}} ones). Templates that reference {{token}} are skipped — the
+   * auth header now lives in the token row, not in the template. Token headers
+   * win on key collisions.
+   */
+  private async mergeHeaders(
+    spec: ExternalApiSpec,
+    tokenHeaders: Record<string, string>,
+  ): Promise<Record<string, string>> {
+    const staticHeaders = await externalApiRepository.resolveHeaders(spec);
+    return { ...staticHeaders, ...tokenHeaders };
   }
 
   /** Resolve (spec, absolute url) for an endpoint code; url null when missing. */

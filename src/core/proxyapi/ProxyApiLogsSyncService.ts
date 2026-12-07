@@ -8,9 +8,11 @@
  * admin gsheets routes / directly in the DB).
  *
  * Flow:
- *   1. resolve the proxy_api spec (endpoints/headers come from the DB);
- *   2. pick a valid oAuth<id> token (any user whose proxy_api token is valid);
- *   3. GET <proxy_api>/logs?limit=500 with the resolved auth headers;
+ *   1. resolve the proxy_api spec (endpoints + static headers from the DB);
+ *   2. pick a valid proxy_api token's HEADER map (decrypted from mp_tokens.headers
+ *      — the user-entered Authorization header etc.);
+ *   3. GET <proxy_api>/logs?limit=500 with those headers (merged with static
+ *      Accept/Content-Type templates by ProxyApiClient);
  *   4. map each log to a row [timestamp, level, module, message, request_id];
  *   5. clear the target sheet, then write the rows (header + up to 500).
  *
@@ -43,12 +45,12 @@ class ProxyApiLogsSyncService {
       throw new Error('proxy_api not configured — run migration 012 / set PROXY_API_BASE_URL');
     }
 
-    const token = await this.pickToken();
-    if (!token) {
-      throw new Error('no valid proxy_api oAuth token — link an MP account (oAuth<id>) first');
+    const headers = await this.pickHeaders();
+    if (!headers) {
+      throw new Error('no valid proxy_api token — add a proxy_api token with its Authorization header');
     }
 
-    const res = await proxyApiClient.getLogs(token, LIMIT);
+    const res = await proxyApiClient.getLogs(headers, LIMIT);
     if (!res.ok || res.status < 200 || res.status >= 300) {
       throw new Error(`proxyapi logs fetch failed: ${res.error ?? 'unknown'} (status ${res.status})`);
     }
@@ -68,21 +70,25 @@ class ProxyApiLogsSyncService {
     log.info({ fetched: entries.length, written: rows.length - 1 }, 'proxyapi logs synced to sheet');
   }
 
-  /** Pick any valid proxy_api oAuth<id> token (most recently refreshed wins). */
-  private async pickToken(): Promise<string | null> {
-    const row = await postgres.one<{ encrypted_value: string; iv: string; auth_tag: string }>(
-      `SELECT encrypted_value, iv, auth_tag FROM mp_tokens
+  /**
+   * Pick the most recently updated valid proxy_api token's decrypted HEADER map.
+   * Returns null when no usable token is stored.
+   */
+  private async pickHeaders(): Promise<Record<string, string> | null> {
+    const row = await postgres.one<{ headers: string; iv: string; auth_tag: string }>(
+      `SELECT headers, iv, auth_tag FROM mp_tokens
         WHERE kind = 'proxy_api' AND is_valid = true
-          AND label ~ '^oAuth[0-9]+$'
+          AND (expires_at IS NULL OR expires_at > now())
         ORDER BY updated_at DESC
         LIMIT 1`,
     );
     if (!row) return null;
     try {
-      const creds = JSON.parse(cryptoService.decrypt(row)) as Record<string, string>;
-      return creds.token ?? creds.access_token ?? null;
+      return JSON.parse(
+        cryptoService.decrypt({ encrypted_value: row.headers, iv: row.iv, auth_tag: row.auth_tag }),
+      ) as Record<string, string>;
     } catch (err) {
-      log.warn({ err }, 'failed to decrypt proxy_api oAuth token for logs sync');
+      log.warn({ err }, 'failed to decrypt proxy_api headers for logs sync');
       return null;
     }
   }

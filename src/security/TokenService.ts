@@ -1,25 +1,29 @@
 /**
- * TokenService — unified token storage + lifecycle for every marketplace /
- * proxyAPI token. All tokens live in the `mp_tokens` table (migration 010):
- * the credential payload is AES-256-GCM encrypted; metadata (kind, branch,
- * type, expiry, is_valid) stays plaintext so the UI + cron can query it.
+ * TokenService — unified token storage for every marketplace / proxyAPI token.
+ *
+ * The token row stores an encrypted JSON map of HTTP HEADERS (header_key →
+ * header_value) in the `headers` column (renamed from `encrypted_value`): the
+ * user enters the exact request headers in the admin UI, they are AES-256-GCM
+ * encrypted at rest, and at request time the adapter decrypts the map and sends
+ * the headers verbatim. There is NO per-kind credential→header mapping in code
+ * (the old {email,password}→login→token and {client_id,api_key}→header flows
+ * are gone — the user provides the final headers directly).
+ *
+ * Metadata (kind, branch, type, expiry, is_valid) stays plaintext so the UI +
+ * cron can filter/sort without decrypting. iv/auth_tag accompany `headers`
+ * (same cipher scheme as encrypted_secrets / gsheets_service_accounts).
  *
  * Responsibilities:
  *  - CRUD (create/update/delete) with encryption — used by the admin routes.
- *  - `getActiveCreds(connectorId, branch?)` — the first valid, non-expired
- *    token's decrypted payload, used by the adapters (with env fallback).
- *  - `ensureProxyApiToken()` — login with stored {email, password} when the
- *    proxyAPI token is missing/expired, store the obtained token back.
- *  - `checkAllValidity()` — cron entry: calls each MP's API with the token,
- *    flips is_valid on 401/403, stamps last_checked_at.
- *
- * Visibility: only OWNER/ADMIN/DIRECTOR reach the admin routes; temporary
- * tokens (is_temporary) are excluded from `list()` so they never reach the UI.
+ *  - `getActiveHeaders(connectorId, branch?)` — first valid, non-expired token's
+ *    decrypted header map; used by the adapters (with env fallback).
+ *  - `checkAllValidity()` — cron entry: proxy_api tokens via the dedicated
+ *    validator; wb/ozon/yandex tokens via a direct MP API probe with the stored
+ *    headers (401/403 ⇒ invalid).
  */
 import axios from 'axios';
 import { postgres } from '../database/PostgresManager.js';
 import { cryptoService } from './CryptoService.js';
-import { config } from '../config/index.js';
 import { moduleLogger } from '../core/logger/index.js';
 import { proxyApiTokenValidator } from './ProxyApiTokenValidator.js';
 
@@ -51,8 +55,8 @@ export interface TokenInput {
   access_branch?: string | null;
   access_type?: string | null;
   expires_at?: string | null;
-  /** Plaintext credential payload — encrypted before storage. */
-  credentials: Record<string, string>;
+  /** Plaintext HTTP headers (header_key → header_value) — encrypted before storage. */
+  headers: Record<string, string>;
   is_temporary?: boolean;
 }
 
@@ -70,6 +74,24 @@ interface TokenRow {
   created_at: Date;
   updated_at: Date;
   updated_by: string | null;
+}
+
+/** Row shape carrying the cipher material (the `headers` column holds ciphertext). */
+interface CipherRow {
+  headers: string;
+  iv: string;
+  auth_tag: string;
+}
+
+/**
+ * Decrypt a token's headers map. CryptoService.CipherBlob names the ciphertext
+ * field `encrypted_value` (shared with encrypted_secrets / gsheets); we adapt
+ * the `headers` column to that shape here so CryptoService stays generic.
+ */
+function decryptHeaders(row: CipherRow): Record<string, string> {
+  return JSON.parse(
+    cryptoService.decrypt({ encrypted_value: row.headers, iv: row.iv, auth_tag: row.auth_tag }),
+  ) as Record<string, string>;
 }
 
 function toMeta(r: TokenRow): TokenMeta {
@@ -104,22 +126,22 @@ class TokenService {
     return row ? toMeta(row) : null;
   }
 
-  /** Decrypt a token's credential payload by id (for adapter / cron use). */
+  /** Decrypt a token's headers map by id (for adapter / cron use). */
   async getDecrypted(id: string): Promise<Record<string, string> | null> {
-    const row = await postgres.one<{ encrypted_value: string; iv: string; auth_tag: string }>(
-      'SELECT encrypted_value, iv, auth_tag FROM mp_tokens WHERE id = $1',
+    const row = await postgres.one<CipherRow>(
+      'SELECT headers, iv, auth_tag FROM mp_tokens WHERE id = $1',
       [id],
     );
     if (!row) return null;
-    return JSON.parse(cryptoService.decrypt(row)) as Record<string, string>;
+    return decryptHeaders(row);
   }
 
   async create(input: TokenInput, updatedBy?: string): Promise<TokenMeta> {
-    const blob = cryptoService.encrypt(JSON.stringify(input.credentials));
+    const blob = cryptoService.encrypt(JSON.stringify(input.headers));
     const row = await postgres.one<TokenRow>(
       `INSERT INTO mp_tokens
          (kind, connector_id, label, access_branch, access_type,
-          encrypted_value, iv, auth_tag, expires_at, is_temporary, updated_by)
+          headers, iv, auth_tag, expires_at, is_temporary, updated_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
        RETURNING *`,
       [
@@ -149,9 +171,9 @@ class TokenService {
     if (input.access_type !== undefined) push('access_type', input.access_type ?? null);
     if (input.expires_at !== undefined) push('expires_at', input.expires_at ?? null);
     if (input.is_temporary !== undefined) push('is_temporary', input.is_temporary);
-    if (input.credentials) {
-      const blob = cryptoService.encrypt(JSON.stringify(input.credentials));
-      push('encrypted_value', blob.encrypted_value);
+    if (input.headers) {
+      const blob = cryptoService.encrypt(JSON.stringify(input.headers));
+      push('headers', blob.encrypted_value);
       push('iv', blob.iv);
       push('auth_tag', blob.auth_tag);
     }
@@ -174,108 +196,51 @@ class TokenService {
   }
 
   /**
-   * First valid, non-expired, non-temporary token's decrypted payload for a
+   * First valid, non-expired, non-temporary token's decrypted HEADER map for a
    * connector. Prefers an exact `access_branch` match, falls back to any branch.
    * Returns null when no usable token is stored (caller falls back to env).
    */
-  async getActiveCreds(connectorId: string, branch?: string): Promise<Record<string, string> | null> {
+  async getActiveHeaders(connectorId: string, branch?: string): Promise<Record<string, string> | null> {
     const base = `connector_id = $1 AND is_valid = true AND is_temporary = false
                   AND (expires_at IS NULL OR expires_at > now())`;
-    let row: { encrypted_value: string; iv: string; auth_tag: string } | null = null;
+    let row: CipherRow | null = null;
     if (branch) {
-      row = await postgres.one(
-        `SELECT encrypted_value, iv, auth_tag FROM mp_tokens
+      row = await postgres.one<CipherRow>(
+        `SELECT headers, iv, auth_tag FROM mp_tokens
          WHERE ${base} AND access_branch = $2 ORDER BY created_at LIMIT 1`,
         [connectorId, branch],
       );
     }
     if (!row) {
-      row = await postgres.one(
-        `SELECT encrypted_value, iv, auth_tag FROM mp_tokens
+      row = await postgres.one<CipherRow>(
+        `SELECT headers, iv, auth_tag FROM mp_tokens
          WHERE ${base} ORDER BY created_at LIMIT 1`,
         [connectorId],
       );
     }
     if (!row) return null;
-    return JSON.parse(cryptoService.decrypt(row)) as Record<string, string>;
-  }
-
-  /**
-   * Ensure a valid proxyAPI token exists. If the stored token is missing or
-   * expired, log in with the stored {email, password} and store the obtained
-   * token + expiry. Returns the token, or null when no proxy_api row / no
-   * PROXY_API_BASE_URL / login failed.
-   */
-  async ensureProxyApiToken(): Promise<string | null> {
-    if (!config.PROXY_API_BASE_URL) return null;
-    const row = await postgres.one<{
-      id: string; encrypted_value: string; iv: string; auth_tag: string; expires_at: Date | null;
-    }>(
-      `SELECT id, encrypted_value, iv, auth_tag, expires_at
-       FROM mp_tokens WHERE kind = 'proxy_api' ORDER BY created_at LIMIT 1`,
-    );
-    if (!row) return null;
-    const creds = JSON.parse(cryptoService.decrypt(row)) as Record<string, string>;
-    const stillValid = creds.token && (!row.expires_at || new Date(row.expires_at) > new Date());
-    if (stillValid) return creds.token!;
-
-    if (!creds.email || !creds.password) {
-      log.warn({ id: row.id }, 'proxy_api token missing email/password — cannot obtain');
-      return null;
-    }
-    try {
-      const res = await axios.post(
-        `${config.PROXY_API_BASE_URL}/api/v1/auth/login`,
-        { email: creds.email, password: creds.password },
-        { timeout: 15_000, validateStatus: () => true },
-      );
-      if (res.status < 200 || res.status >= 300) {
-        log.warn({ status: res.status }, 'proxy_api login failed');
-        await this.markValidity(row.id, res.status !== 401);
-        return null;
-      }
-      const data = res.data as Record<string, unknown>;
-      const token = (data.token as string) ?? (data.access_token as string) ?? null;
-      if (!token) {
-        log.warn('proxy_api login returned no token');
-        return null;
-      }
-      const expiresAt = this.parseExpiry(data);
-      const blob = cryptoService.encrypt(JSON.stringify({ ...creds, token }));
-      await postgres.query(
-        `UPDATE mp_tokens
-           SET encrypted_value=$1, iv=$2, auth_tag=$3, expires_at=$4,
-               is_valid=true, last_checked_at=now(), updated_at=now()
-         WHERE id=$5`,
-        [blob.encrypted_value, blob.iv, blob.auth_tag, expiresAt, row.id],
-      );
-      log.info({ id: row.id, expiresAt }, 'proxy_api token obtained + stored');
-      return token;
-    } catch (err) {
-      log.error({ err }, 'proxy_api login error');
-      return null;
-    }
+    return decryptHeaders(row);
   }
 
   /** Cron entry: validate every non-temporary token against its MP API. */
   async checkAllValidity(): Promise<void> {
-    const rows = await postgres.many<{
-      id: string; kind: TokenKind; encrypted_value: string; iv: string; auth_tag: string;
-    }>('SELECT id, kind, encrypted_value, iv, auth_tag FROM mp_tokens WHERE is_temporary = false');
+    const rows = await postgres.many<{ id: string; kind: TokenKind } & CipherRow>(
+      'SELECT id, kind, headers, iv, auth_tag FROM mp_tokens WHERE is_temporary = false',
+    );
     log.info({ count: rows.length }, 'token validity check start');
     if (rows.length === 0) return;
-    // ProxyAPI tokens are validated per active user by the dedicated validator
-    // (step 4.1 oAuth## GET /auth/me + step 4.2 email-token POST /auth/login →
-    // new oAuth## token). It reads ProxyAPI config from the DB (AppConfigService).
+    // ProxyAPI tokens are validated by the dedicated validator (GET /auth/me
+    // with the stored headers). It reads the proxy_api spec from external_apis.
     await proxyApiTokenValidator.checkAllUsers();
-    // Marketplace tokens (wb/ozon/yandex) — call each MP's API, 401/403 ⇒ invalid.
+    // Marketplace tokens (wb/ozon/yandex) — call each MP's API with the stored
+    // headers; 401/403 ⇒ invalid, anything else ⇒ valid (5xx = MP outage).
     for (const r of rows) {
       if (r.kind === 'proxy_api') continue; // handled above
       try {
-        const creds = JSON.parse(cryptoService.decrypt(r)) as Record<string, string>;
-        const result = await this.validateOne(r.kind, creds);
-        await this.markValidity(r.id, result.valid);
-        log.info({ id: r.id, kind: r.kind, valid: result.valid }, 'token checked');
+        const headers = decryptHeaders(r);
+        const valid = (await this.validateOne(r.kind, headers)).valid;
+        await this.markValidity(r.id, valid);
+        log.info({ id: r.id, kind: r.kind, valid }, 'token checked');
       } catch (err) {
         log.error({ err, id: r.id }, 'token check failed');
       }
@@ -289,48 +254,33 @@ class TokenService {
     );
   }
 
-  /** Call the MP's API with the token; 401/403 ⇒ invalid, anything else ⇒ valid
-   * (a 5xx is an MP outage, not an invalid token — we don't false-invalidate). */
-  private async validateOne(kind: TokenKind, creds: Record<string, string>): Promise<{ valid: boolean }> {
+  /**
+   * Call the MP's API with the stored headers; 401/403 ⇒ invalid, anything else
+   * ⇒ valid (a 5xx is an MP outage, not an invalid token). Returns invalid when
+   * the header map is missing the auth header the MP needs.
+   */
+  private async validateOne(kind: TokenKind, headers: Record<string, string>): Promise<{ valid: boolean }> {
     const cfg = { timeout: 15_000, validateStatus: () => true } as const;
     switch (kind) {
-      case 'proxy_api': {
-        if (!config.PROXY_API_BASE_URL || !creds.token) return { valid: false };
-        const r = await axios.get(`${config.PROXY_API_BASE_URL}/api/v1/auth/me`, {
-          ...cfg, headers: { Authorization: `Bearer ${creds.token}` },
-        });
-        return { valid: r.status !== 401 && r.status !== 403 };
-      }
       case 'wb':
       case 'wb_temp': {
-        if (!creds.token) return { valid: false };
+        if (!hasAuth(headers)) return { valid: false };
         const r = await axios.get('https://statistics-api.wildberries.ru/api/v1/supplier/orders', {
-          ...cfg, headers: { Authorization: `Bearer ${creds.token}` },
-          params: { dateFrom: '2000-01-01' },
+          ...cfg, headers, params: { dateFrom: '2000-01-01' },
         });
         return { valid: r.status !== 401 && r.status !== 403 };
       }
       case 'ozon':
       case 'ozon_temp': {
-        if (creds.api_key && creds.client_id) {
-          const r = await axios.post('https://api-seller.ozon.ru/v1/me', {}, {
-            ...cfg, headers: { 'Client-Id': creds.client_id, 'Api-Key': creds.api_key },
-          });
-          return { valid: r.status !== 401 && r.status !== 403 };
-        }
-        if (creds.client_id && creds.client_secret) {
-          const r = await axios.post('https://api-seller.ozon.ru/v1/token', {
-            grant_type: 'client_credentials', client_id: creds.client_id, client_secret: creds.client_secret,
-          }, cfg);
-          return { valid: r.status !== 401 && r.status !== 403 };
-        }
-        return { valid: false };
+        if (!headers['Client-Id'] || !headers['Api-Key']) return { valid: false };
+        const r = await axios.post('https://api-seller.ozon.ru/v1/me', {}, { ...cfg, headers });
+        return { valid: r.status !== 401 && r.status !== 403 };
       }
       case 'yandex':
       case 'yandex_temp': {
-        if (!creds.token) return { valid: false };
+        if (!hasAuth(headers)) return { valid: false };
         const r = await axios.get('https://api.partner.market.yandex.ru/v2/campaigns', {
-          ...cfg, headers: { Authorization: `Bearer ${creds.token}` },
+          ...cfg, headers,
         });
         return { valid: r.status !== 401 && r.status !== 403 };
       }
@@ -338,18 +288,11 @@ class TokenService {
         return { valid: false };
     }
   }
+}
 
-  private parseExpiry(data: Record<string, unknown>): Date | null {
-    if (data.expires_at) {
-      const d = new Date(data.expires_at as string);
-      return isNaN(d.getTime()) ? null : d;
-    }
-    if (data.expires_in) {
-      const secs = Number(data.expires_in);
-      if (!isNaN(secs)) return new Date(Date.now() + secs * 1000);
-    }
-    return null;
-  }
+/** True when the header map carries a bearer-style auth header (any case). */
+function hasAuth(headers: Record<string, string>): boolean {
+  return Boolean(headers.Authorization || headers.authorization);
 }
 
 export const tokenService = new TokenService();
