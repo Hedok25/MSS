@@ -225,7 +225,7 @@ class TokenService {
     }
     try {
       const res = await axios.post(
-        `${config.PROXY_API_BASE_URL}/api/v1/auth/login`,
+        `${config.PROXY_API_BASE_URL}/auth/login`,
         { email: creds.email, password: creds.password },
         { timeout: 15_000, validateStatus: () => true },
       );
@@ -296,7 +296,7 @@ class TokenService {
     switch (kind) {
       case 'proxy_api': {
         if (!config.PROXY_API_BASE_URL || !creds.token) return { valid: false };
-        const r = await axios.get(`${config.PROXY_API_BASE_URL}/api/v1/auth/me`, {
+        const r = await axios.get(`${config.PROXY_API_BASE_URL}/auth/me`, {
           ...cfg, headers: { Authorization: `Bearer ${creds.token}` },
         });
         return { valid: r.status !== 401 && r.status !== 403 };
