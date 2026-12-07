@@ -1,11 +1,15 @@
 /**
- * ProxyApiClient — HTTP client for the ProxyAPI microservice (/auth/me, /auth/login).
+ * ProxyApiClient — HTTP client for the ProxyAPI microservice.
  *
- * All request parameters (URL, timeout, retry policy, auth-header shape, endpoint
- * paths) come from ProxyApiConfig (DB-backed via AppConfigService) — nothing is
- * hardcoded here.
+ * NOTHING is hardcoded here. The base URL, endpoint paths (/auth/me, /auth/login,
+ * /logs), request timeout, retry policy and header templates all come from the
+ * `external_apis` catalog (Tasks 1 + 2) via ExternalApiRepository. The caller
+ * passes only the runtime bits: a bearer token (for /auth/me and /logs) or an
+ * email/password pair (for /auth/login). Header templates — including the
+ * `Authorization: Bearer {{token}}` shape — live in `external_api_headers` and
+ * are resolved by the repository; this class never builds an auth header itself.
  *
- * Error handling (Task 3):
+ * Error handling (unchanged contract):
  *  - 5xx and network/timeout errors → retried with exponential backoff
  *    (base_delay_ms * 2^(attempt-1), capped at max_delay_ms). After max_attempts
  *    the last HTTP response is returned (5xx) or an ok:false result (network).
@@ -13,11 +17,10 @@
  *  - Invalid JSON body → body is null, bodyText retained for logging.
  *  - Secrets are never logged: the request body (email/password) is never passed
  *    to the logger; response bodies are sanitised by the caller via safeBody().
- *    pino also auto-redacts token/access_token/password fields.
  */
 import axios, { type AxiosRequestConfig } from 'axios';
+import { externalApiRepository, type ExternalApiSpec } from '../../core/external/ExternalApiRepository.js';
 import { moduleLogger } from '../../core/logger/index.js';
-import type { ProxyApiConfig } from '../../config/AppConfigService.js';
 
 const log = moduleLogger('ProxyApiClient');
 
@@ -35,32 +38,52 @@ export interface ProxyApiResult {
 }
 
 class ProxyApiClient {
-  /** GET /auth/me with the given auth headers (key+prefix+token from config). */
-  async getMe(headers: Record<string, string>, cfg: ProxyApiConfig): Promise<ProxyApiResult> {
-    return this.request('GET', this.url(cfg, cfg.auth_me_path), cfg, { headers });
+  /** GET /auth/me — validate the given bearer token. */
+  async getMe(token: string): Promise<ProxyApiResult> {
+    const { spec, url } = await this.resolve('auth_me');
+    if (!spec || !url) return this.unconfigured('auth_me');
+    const headers = await externalApiRepository.resolveHeaders(spec, { token });
+    return this.request('GET', url, spec, { headers });
   }
 
-  /** POST /auth/login. email/password are sent in the body and NEVER logged. */
-  async login(email: string, password: string, cfg: ProxyApiConfig): Promise<ProxyApiResult> {
-    return this.request('POST', this.url(cfg, cfg.auth_login_path), cfg, {
-      headers: { accept: 'application/json', 'Content-Type': 'application/json' },
-      data: { email, password },
-    });
+  /** POST /auth/login — email/password are sent in the body and NEVER logged. */
+  async login(email: string, password: string): Promise<ProxyApiResult> {
+    const { spec, url } = await this.resolve('auth_login');
+    if (!spec || !url) return this.unconfigured('auth_login');
+    // No {{token}} available at login time → the Authorization template is skipped
+    // automatically; Accept/Content-Type templates still apply.
+    const headers = await externalApiRepository.resolveHeaders(spec, {});
+    return this.request('POST', url, spec, { headers, data: { email, password } });
   }
 
-  /** Prefer the internal URL for in-network calls, fall back to external. */
-  private url(cfg: ProxyApiConfig, path: string): string {
-    const base = (cfg.internal_url || cfg.external_url).replace(/\/$/, '');
-    return `${base}${path}`;
+  /** GET /logs?limit=N — latest log entries (Task 6). */
+  async getLogs(token: string, limit: number): Promise<ProxyApiResult> {
+    const { spec, url } = await this.resolve('logs_list');
+    if (!spec || !url) return this.unconfigured('logs_list');
+    const finalUrl = url.includes('?') ? `${url}&limit=${limit}` : `${url}?limit=${limit}`;
+    const headers = await externalApiRepository.resolveHeaders(spec, { token });
+    return this.request('GET', finalUrl, spec, { headers });
+  }
+
+  /** Resolve (spec, absolute url) for an endpoint code; url null when missing. */
+  private async resolve(code: string): Promise<{ spec: ExternalApiSpec | null; url: string | null }> {
+    const spec = await externalApiRepository.getSpec('proxy_api');
+    if (!spec) return { spec: null, url: null };
+    return { spec, url: externalApiRepository.resolveUrl(spec, code) };
+  }
+
+  private unconfigured(code: string): ProxyApiResult {
+    log.warn({ code }, 'proxy_api endpoint not configured — request skipped');
+    return { ok: false, status: 0, body: null, bodyText: '', error: 'not_configured' };
   }
 
   private async request(
     method: 'GET' | 'POST',
     url: string,
-    cfg: ProxyApiConfig,
+    spec: ExternalApiSpec,
     opts: { headers: Record<string, string>; data?: unknown },
   ): Promise<ProxyApiResult> {
-    const max = Math.max(1, Math.floor(cfg.retries.max_attempts));
+    const max = Math.max(1, Math.floor(spec.retries.max_attempts));
     let lastErr: string | undefined;
     let lastStatus5xx: { status: number; body: unknown; bodyText: string } | null = null;
 
@@ -70,7 +93,7 @@ class ProxyApiClient {
         url,
         headers: opts.headers,
         data: opts.data,
-        timeout: cfg.timeout_ms,
+        timeout: spec.timeoutMs,
         validateStatus: () => true, // never throw on non-2xx; we inspect status
       };
       try {
@@ -82,10 +105,9 @@ class ProxyApiClient {
           lastStatus5xx = { status: res.status, body, bodyText };
           if (attempt < max) {
             log.warn({ status: res.status, url, attempt, max }, 'proxyapi 5xx — retrying');
-            await sleep(this.backoff(attempt, cfg));
+            await sleep(this.backoff(attempt, spec));
             continue;
           }
-          // Retries exhausted on 5xx — return the response (caller won't invalidate).
           log.error({ status: res.status, url, max }, 'proxyapi 5xx after retries — validity unchanged');
           return { ok: true, status: res.status, body, bodyText };
         }
@@ -95,7 +117,7 @@ class ProxyApiClient {
         lastErr = describeErr(err);
         if (attempt < max) {
           log.warn({ url, attempt, max, err: lastErr }, 'proxyapi network error — retrying');
-          await sleep(this.backoff(attempt, cfg));
+          await sleep(this.backoff(attempt, spec));
           continue;
         }
       }
@@ -108,8 +130,8 @@ class ProxyApiClient {
     return { ok: false, status: 0, body: null, bodyText: '', error: lastErr ?? 'request failed' };
   }
 
-  private backoff(attempt: number, cfg: ProxyApiConfig): number {
-    const { base_delay_ms, max_delay_ms } = cfg.retries;
+  private backoff(attempt: number, spec: ExternalApiSpec): number {
+    const { base_delay_ms, max_delay_ms } = spec.retries;
     return Math.min(base_delay_ms * 2 ** (attempt - 1), max_delay_ms);
   }
 }
@@ -129,7 +151,6 @@ function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
-    // Invalid JSON — caller logs bodyText, doesn't crash.
     return null;
   }
 }

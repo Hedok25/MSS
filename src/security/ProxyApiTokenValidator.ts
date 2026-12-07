@@ -1,11 +1,14 @@
 /**
- * ProxyApiTokenValidator — per-user ProxyAPI token validation (Tasks 2 + 3).
+ * ProxyApiTokenValidator — per-user ProxyAPI token validation.
  *
- * For every active user, runs the two-step algorithm against the ProxyAPI:
+ * For every active user, runs the two-step algorithm against the ProxyAPI. All
+ * request shape (URL, endpoint paths, auth header) comes from the `external_apis`
+ * catalog via ExternalApiRepository — this module only supplies the runtime
+ * secret (the bearer token or the email/password) and reads the scope→access_type
+ * map from `settings.proxy_api` (proxy-specific business logic).
  *
  *  Step 4.1 — a token labeled `oAuth<userId>` already exists (the cached
- *  access token for that user). Call GET /auth/me with the token in the
- *  configured auth header.
+ *  access token for that user). Call GET /auth/me with the token.
  *    • 200 → token valid. Decode the JWT payload (no signature verification),
  *      refresh access_branch = role, access_type = scope→tier (config map),
  *      expires_at = exp. Update the row atomically.
@@ -15,8 +18,7 @@
  *  Step 4.2 — no `oAuth<userId>` token yet. Find the user's "email token" (a
  *  proxy_api token whose label is NOT `oAuth##` and whose stored email matches
  *  the user's email). Call POST /auth/login with { email, password } from that
- *  token's encrypted creds (the users table stores only a bcrypt hash, so the
- *  plaintext password lives in the email-token's encrypted payload).
+ *  token's encrypted creds.
  *    • 200 → obtain access_token, decode JWT, create a NEW proxy_api token
  *      labeled `oAuth<userId>` with branch/access_type/expires_at, and mark the
  *      email-token valid — in one DB transaction.
@@ -32,6 +34,7 @@ import jwt from 'jsonwebtoken';
 import { postgres } from '../database/PostgresManager.js';
 import { cryptoService } from './CryptoService.js';
 import { appConfigService, type ProxyApiConfig } from '../config/AppConfigService.js';
+import { externalApiRepository, type ExternalApiSpec } from '../core/external/ExternalApiRepository.js';
 import { proxyApiClient, type ProxyApiResult } from '../api/proxyapi/ProxyApiClient.js';
 import { moduleLogger } from '../core/logger/index.js';
 
@@ -52,11 +55,13 @@ interface TokenBlob {
 class ProxyApiTokenValidator {
   /** Cron entry: validate proxy_api tokens for every active user. */
   async checkAllUsers(): Promise<void> {
-    const cfg = await appConfigService.getProxyApiConfig();
-    if (!cfg.external_url) {
-      log.warn('proxy_api external_url not configured — skip validation');
+    const spec = await externalApiRepository.getSpec('proxy_api');
+    if (!spec) {
+      log.warn('proxy_api not configured (external_apis row missing) — skip validation');
       return;
     }
+    // scope→access_type mapping is proxy-specific business logic, kept in settings.
+    const cfg = await appConfigService.getProxyApiConfig();
 
     const users = await postgres.many<{ id: string; email: string }>(
       'SELECT id::text, email FROM users WHERE is_active = true ORDER BY id',
@@ -99,12 +104,12 @@ class ProxyApiTokenValidator {
       try {
         const oauthToken = oauthByUserId.get(u.id);
         if (oauthToken) {
-          await this.step41(oauthToken, cfg);
+          await this.step41(oauthToken, spec, cfg);
           continue;
         }
         const emailToken = emailByEmail.get(u.email.toLowerCase());
         if (emailToken) {
-          await this.step42(emailToken, u.id, cfg);
+          await this.step42(emailToken, u.id, spec, cfg);
           continue;
         }
         log.debug({ userId: u.id }, 'no proxy_api token for user — skip');
@@ -115,7 +120,7 @@ class ProxyApiTokenValidator {
   }
 
   /** Step 4.1: oAuth## token exists → GET /auth/me, refresh metadata. */
-  private async step41(token: TokenBlob, cfg: ProxyApiConfig): Promise<void> {
+  private async step41(token: TokenBlob, spec: ExternalApiSpec, cfg: ProxyApiConfig): Promise<void> {
     let creds: Record<string, string>;
     try {
       creds = JSON.parse(cryptoService.decrypt(token)) as Record<string, string>;
@@ -131,9 +136,8 @@ class ProxyApiTokenValidator {
       return;
     }
 
-    const headers = { [cfg.auth_header_key]: `${cfg.auth_header_prefix}${tokenValue}` };
-    const res = await proxyApiClient.getMe(headers, cfg);
-    const ctx = { id: token.id, label: token.label, endpoint: cfg.auth_me_path };
+    const res = await proxyApiClient.getMe(tokenValue);
+    const ctx = { id: token.id, label: token.label, endpoint: spec.endpoints.get('auth_me')?.path ?? 'auth_me' };
 
     if (!res.ok) {
       log.warn({ ...ctx, error: res.error }, '/auth/me unreachable — validity unchanged');
@@ -161,7 +165,7 @@ class ProxyApiTokenValidator {
   }
 
   /** Step 4.2: no oAuth## token → login with the user's email-token, create oAuth##. */
-  private async step42(emailToken: TokenBlob, userId: string, cfg: ProxyApiConfig): Promise<void> {
+  private async step42(emailToken: TokenBlob, userId: string, spec: ExternalApiSpec, cfg: ProxyApiConfig): Promise<void> {
     const creds = emailToken.creds;
     if (!creds || !creds.email || !creds.password) {
       log.warn({ id: emailToken.id }, 'email-token missing email/password — mark invalid');
@@ -169,8 +173,8 @@ class ProxyApiTokenValidator {
       return;
     }
 
-    const res = await proxyApiClient.login(creds.email, creds.password, cfg);
-    const ctx = { id: emailToken.id, label: emailToken.label, endpoint: cfg.auth_login_path, userId };
+    const res = await proxyApiClient.login(creds.email, creds.password);
+    const ctx = { id: emailToken.id, label: emailToken.label, endpoint: spec.endpoints.get('auth_login')?.path ?? 'auth_login', userId };
 
     if (!res.ok) {
       log.warn({ ...ctx, error: res.error }, '/auth/login unreachable — validity unchanged');

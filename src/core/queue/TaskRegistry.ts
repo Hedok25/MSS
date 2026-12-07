@@ -23,6 +23,7 @@ import { aggregatorService } from '../AggregatorService.js';
 import { replicationService } from '../../replication/ReplicationService.js';
 import { backupService } from '../backup/BackupService.js';
 import { googleSheetsService } from '../google/GoogleSheetsService.js';
+import { proxyApiLogsSyncService } from '../proxyapi/ProxyApiLogsSyncService.js';
 import { mpFetchTotal, mpFetchDurationMs } from '../metrics/index.js';
 import { moduleLogger } from '../logger/index.js';
 
@@ -37,6 +38,8 @@ const handlers: Record<string, TaskHandler> = {
   'google:sync': async () => googleSheetsService.syncKpis(30),
   'queue:release-stuck': async () => queueService.releaseStuckTasks(),
   'tokens:check': async () => tokenService.checkAllValidity(),
+  // Task 6 — every 5 min: fetch last 500 ProxyAPI logs, clear sheet, write rows.
+  'proxyapi:logs-sync': async () => proxyApiLogsSyncService.sync(),
 };
 
 async function timedFetch(mp: string, fn: () => Promise<unknown>): Promise<unknown> {

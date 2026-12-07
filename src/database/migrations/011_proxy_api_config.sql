@@ -17,9 +17,9 @@ VALUES ('proxy_api', '{
   "timeout_ms": 15000,
   "retries": { "max_attempts": 3, "base_delay_ms": 1000, "max_delay_ms": 8000 },
   "auth_header_key": "Authorization",
-  "auth_header_prefix": "",
-  "auth_me_path": "/auth/me",
-  "auth_login_path": "/auth/login",
+  "auth_header_prefix": "Bearer ",
+  "auth_me_path": "/api/v1/auth/me",
+  "auth_login_path": "/api/v1/auth/login",
   "scope_access_map": {
     "read_scope": "proxy:read",
     "write_scope": "proxy:write",
