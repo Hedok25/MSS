@@ -14,8 +14,10 @@
  *   4. map each log to a row [timestamp, level, module, message, request_id];
  *   5. clear the target sheet, then write the rows (header + up to 500).
  *
- * Every step is failure-tolerant: a missing spec / token / sheet logs a WARN
- * and skips the run instead of crashing the worker.
+ * Failures (missing spec / token, fetch error, sheet-write error) PROPAGATE so
+ * QueueService.complete() records them on the schedule (last_status='FAILED' +
+ * last_error) and the admin panel shows ❌. Only "fetched 0 logs" is a soft
+ * no-op (the run succeeded, there was just nothing new to write).
  */
 import { postgres } from '../../database/PostgresManager.js';
 import { cryptoService } from '../../security/CryptoService.js';
@@ -34,39 +36,36 @@ const HEADER_ROW = ['timestamp', 'level', 'module', 'message', 'request_id'];
 
 class ProxyApiLogsSyncService {
   async sync(): Promise<void> {
+    // Failures throw so QueueService.complete(jobId, msg) records them on the
+    // schedule (last_status='FAILED' + last_error) and the panel shows ❌.
     const spec = await externalApiRepository.getSpec('proxy_api');
     if (!spec) {
-      log.warn('proxy_api not configured — skip logs sync');
-      return;
+      throw new Error('proxy_api not configured — run migration 012 / set PROXY_API_BASE_URL');
     }
 
     const token = await this.pickToken();
     if (!token) {
-      log.warn('no valid proxy_api oAuth token — skip logs sync');
-      return;
+      throw new Error('no valid proxy_api oAuth token — link an MP account (oAuth<id>) first');
     }
 
     const res = await proxyApiClient.getLogs(token, LIMIT);
     if (!res.ok || res.status < 200 || res.status >= 300) {
-      log.warn({ ok: res.ok, status: res.status, error: res.error }, 'proxyapi logs fetch failed — skip sync');
-      return;
+      throw new Error(`proxyapi logs fetch failed: ${res.error ?? 'unknown'} (status ${res.status})`);
     }
 
     const entries = toArray(res.body);
     if (entries.length === 0) {
+      // Soft no-op: the fetch succeeded, there are just no new logs to write.
       log.info('proxyapi returned no logs — nothing to sync');
       return;
     }
 
     const rows = [HEADER_ROW, ...entries.slice(0, LIMIT).map(logRow)];
-    try {
-      await googleSheetsClient.clear(SHEET_KEY);
-      await googleSheetsClient.writeValues(SHEET_KEY, undefined, rows);
-      log.info({ fetched: entries.length, written: rows.length - 1 }, 'proxyapi logs synced to sheet');
-    } catch (err) {
-      // Most likely the sheet isn't configured yet (gsheets_sheets row missing).
-      log.warn({ err, sheetKey: SHEET_KEY }, 'google sheets write failed — is the sheet configured?');
-    }
+    // Let write errors propagate (e.g. sheet not configured yet) so they show
+    // up as ❌ + last_error — prompts the admin to configure the sheet.
+    await googleSheetsClient.clear(SHEET_KEY);
+    await googleSheetsClient.writeValues(SHEET_KEY, undefined, rows);
+    log.info({ fetched: entries.length, written: rows.length - 1 }, 'proxyapi logs synced to sheet');
   }
 
   /** Pick any valid proxy_api oAuth<id> token (most recently refreshed wins). */
