@@ -42,10 +42,18 @@ const KIND_OPTIONS = [
 ];
 
 const ACCESS_TYPE_OPTIONS = [
-  { value: 'api_key', label: 'api_key' },
-  { value: 'client_credentials', label: 'client_credentials' },
-  { value: 'bearer', label: 'bearer' },
+  { value: 'read', label: '👁️ Чтение' },
+  { value: 'read-write', label: '✍️ Чтение и запись' },
+  { value: 'none', label: '⛔ Нет доступа' },
 ];
+
+// Display labels for access_type values in the table. The empty state (null) is
+// produced by clearing the Select (allowClear) — "пусто, ничего не пишется".
+const ACCESS_TYPE_LABEL: Record<string, string> = {
+  read: '👁️ Чтение',
+  'read-write': '✍️ Чтение и запись',
+  none: '⛔ Нет доступа',
+};
 
 interface FieldDef {
   key: string;
@@ -66,20 +74,11 @@ const FIELD_DEFS: Record<string, FieldDef[]> = {
     { key: 'token', label: 'Токен Yandex', password: true },
     { key: 'campaign_id', label: 'Campaign ID' },
   ],
-};
-
-function ozonFields(accessType: string): FieldDef[] {
-  if (accessType === 'client_credentials') {
-    return [
-      { key: 'client_id', label: 'Client ID' },
-      { key: 'client_secret', label: 'Client Secret', password: true },
-    ];
-  }
-  return [
+  ozon: [
     { key: 'client_id', label: 'Client ID' },
     { key: 'api_key', label: 'API Key', password: true },
-  ];
-}
+  ],
+};
 
 /** connector_id is derived from kind — wb/ozon/yandex map to themselves; proxy_api has no MP. */
 function connectorForKind(kind: string | undefined): string | null {
@@ -111,9 +110,6 @@ export default function TokensPage() {
   const [form] = Form.useForm();
   const { message } = AntdApp.useApp();
   const kind = Form.useWatch('kind', form) as string | undefined;
-  // Watch the first "Доступ" row's type so Ozon credential keys follow the
-  // chosen access_type (api_key vs client_credentials).
-  const firstAccessType = Form.useWatch(['access', 0, 'type'], form) as string | undefined;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -149,7 +145,7 @@ export default function TokensPage() {
     form.resetFields();
     form.setFieldsValue({
       kind: 'wb',
-      access: [{ branch: '', type: 'api_key' }],
+      access: [{ branch: '' }],
       creds: [],
     });
     setOpen(true);
@@ -161,7 +157,7 @@ export default function TokensPage() {
     form.setFieldsValue({
       kind: t.kind,
       label: t.label,
-      access: [{ branch: t.access_branch ?? '', type: t.access_type ?? 'api_key' }],
+      access: [{ branch: t.access_branch ?? '', type: t.access_type ?? undefined }],
       expires_at: t.expires_at ? dayjs(t.expires_at) : null,
       creds: [],
     });
@@ -172,14 +168,14 @@ export default function TokensPage() {
   // creds list is pristine (all values empty) so we never wipe what the user typed.
   useEffect(() => {
     if (!open) return;
-    const defs = kind === 'ozon' ? ozonFields(firstAccessType ?? 'api_key') : FIELD_DEFS[kind ?? ''] ?? [];
+    const defs = FIELD_DEFS[kind ?? ''] ?? [];
     if (defs.length === 0) return;
     const current = (form.getFieldValue('creds') as CredPair[] | undefined) ?? [];
     const pristine = current.length === 0 || current.every((c) => !c.value);
     if (pristine) {
       form.setFieldValue('creds', defs.map((d) => ({ key: d.key, value: '' })));
     }
-  }, [kind, firstAccessType, open, form]);
+  }, [kind, open, form]);
 
   const onSubmit = async () => {
     const v = (await form.validateFields()) as {
@@ -262,7 +258,7 @@ export default function TokensPage() {
     { title: 'Тип', dataIndex: 'kind', key: 'kind', render: (k: string) => KIND_OPTIONS.find((o) => o.value === k)?.label ?? k },
     { title: 'Название', dataIndex: 'label', key: 'label' },
     { title: 'Ветка', dataIndex: 'access_branch', key: 'access_branch', render: (b: string | null) => b ?? '—' },
-    { title: 'Тип доступа', dataIndex: 'access_type', key: 'access_type', render: (t: string | null) => t ?? '—' },
+    { title: 'Тип доступа', dataIndex: 'access_type', key: 'access_type', render: (t: string | null) => (t ? (ACCESS_TYPE_LABEL[t] ?? t) : '—') },
     {
       title: 'Истекает',
       dataIndex: 'expires_at',
@@ -357,20 +353,13 @@ export default function TokensPage() {
             {(fields, { add, remove }) => (
               <>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <Text>
-                    Доступ (Ветка и Тип)
-                    {!editing && (
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        {' '}· каждая строка — отдельный токен
-                      </Text>
-                    )}
-                  </Text>
+                  <Text>Доступ (Ветка и Тип)</Text>
                   {!editing && (
                     <Button
                       type="text"
                       size="small"
                       icon={<PlusOutlined />}
-                      onClick={() => add({ type: 'api_key' })}
+                      onClick={() => add({})}
                     />
                   )}
                 </div>
@@ -380,7 +369,7 @@ export default function TokensPage() {
                       <Input placeholder="Ветка (statistics/fbo...)" style={{ width: 200 }} />
                     </Form.Item>
                     <Form.Item name={[name, 'type']} noStyle>
-                      <Select options={ACCESS_TYPE_OPTIONS} style={{ width: 170 }} allowClear />
+                      <Select options={ACCESS_TYPE_OPTIONS} placeholder="Тип доступа" style={{ width: 170 }} allowClear />
                     </Form.Item>
                     {!editing && (
                       <MinusCircleOutlined

@@ -40,6 +40,7 @@ import { adminUsersRoutes } from './api/admin/usersRoutes.js';
 import { tokenRoutes } from './api/admin/tokenRoutes.js';
 import { metaRoutes } from './api/meta.js';
 import { adminSchedulesRoutes } from './api/admin/schedulesRoutes.js';
+import { configRoutes } from './api/admin/configRoutes.js';
 import { replicationLag, queueDepth } from './core/metrics/index.js';
 import { startDegradedServer, type StartupFailure } from './api/gateway/degradedApp.js';
 
@@ -159,6 +160,7 @@ async function main(): Promise<void> {
       adminUsersRoutes,
       tokenRoutes,
       adminSchedulesRoutes,
+      configRoutes,
     ],
   });
   setHealthState({

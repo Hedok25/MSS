@@ -21,6 +21,7 @@ import { postgres } from '../database/PostgresManager.js';
 import { cryptoService } from './CryptoService.js';
 import { config } from '../config/index.js';
 import { moduleLogger } from '../core/logger/index.js';
+import { proxyApiTokenValidator } from './ProxyApiTokenValidator.js';
 
 const log = moduleLogger('TokenService');
 
@@ -263,9 +264,13 @@ class TokenService {
     }>('SELECT id, kind, encrypted_value, iv, auth_tag FROM mp_tokens WHERE is_temporary = false');
     log.info({ count: rows.length }, 'token validity check start');
     if (rows.length === 0) return;
-    // Refresh the proxyAPI token first so its validation reflects the latest.
-    if (config.PROXY_API_BASE_URL) await this.ensureProxyApiToken();
+    // ProxyAPI tokens are validated per active user by the dedicated validator
+    // (step 4.1 oAuth## GET /auth/me + step 4.2 email-token POST /auth/login →
+    // new oAuth## token). It reads ProxyAPI config from the DB (AppConfigService).
+    await proxyApiTokenValidator.checkAllUsers();
+    // Marketplace tokens (wb/ozon/yandex) — call each MP's API, 401/403 ⇒ invalid.
     for (const r of rows) {
+      if (r.kind === 'proxy_api') continue; // handled above
       try {
         const creds = JSON.parse(cryptoService.decrypt(r)) as Record<string, string>;
         const result = await this.validateOne(r.kind, creds);
