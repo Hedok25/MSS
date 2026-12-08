@@ -20,7 +20,7 @@ const log = moduleLogger('QueueService');
 
 const LEASE_SECONDS = 300; // a worker gets 5 minutes before its job is re-queued
 
-interface ClaimedRow extends JobRow {}
+interface ClaimedRow extends JobRow { }
 
 export interface EnqueueOptions {
   scheduledAt?: Date;
@@ -118,7 +118,7 @@ export class QueueService {
         await this.markSchedule(row.task_name, 'FAILED', error);
         log.warn({ jobId, error, task_name: row.task_name }, 'job failed');
       } else {
-        log.warn({ jobId, error, task_name: row?.task_name }, 'job failed — will retry');
+        log.warn({ jobId, error, task_name: row?.task_name }, 'job failed - will retry');
       }
     } else {
       const res = await postgres.query<{ task_name: string }>(

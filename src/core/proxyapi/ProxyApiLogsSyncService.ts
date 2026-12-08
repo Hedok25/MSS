@@ -34,7 +34,8 @@ const log = moduleLogger('ProxyApiLogsSyncService');
 const SHEET_KEY = 'proxyapi_logs';
 const LIMIT = 500;
 
-const HEADER_ROW = ['timestamp', 'level', 'module', 'message', 'request_id'];
+const HEADER_ROW = ['timestamp', 'level', 'module', 'message', 'request_id', 'error_short', 'error_message', 'metadata'];
+type LogRow = Record<(typeof HEADER_ROW)[number], unknown>;
 
 class ProxyApiLogsSyncService {
   async sync(): Promise<void> {
@@ -49,20 +50,21 @@ class ProxyApiLogsSyncService {
     if (!headers) {
       throw new Error('no valid proxy_api token — add a proxy_api token with its Authorization header');
     }
-
     const res = await proxyApiClient.getLogs(headers, LIMIT);
     if (!res.ok || res.status < 200 || res.status >= 300) {
       throw new Error(`proxyapi logs fetch failed: ${res.error ?? 'unknown'} (status ${res.status})`);
     }
-
-    const entries = toArray(res.body);
+    const body = res.body;
+    const entries = toArray(body);
     if (entries.length === 0) {
       // Soft no-op: the fetch succeeded, there are just no new logs to write.
       log.info('proxyapi returned no logs — nothing to sync');
       return;
     }
-
-    const rows = [HEADER_ROW, ...entries.slice(0, LIMIT).map(logRow)];
+    const rows: string[][] = [
+      [...HEADER_ROW],
+      ...entries.slice(0, LIMIT).map((e) => HEADER_ROW.map((key) => str(e[key]))),
+    ];
     // Let write errors propagate (e.g. sheet not configured yet) so they show
     // up as ❌ + last_error — prompts the admin to configure the sheet.
     await googleSheetsClient.clear(SHEET_KEY);
@@ -95,27 +97,29 @@ class ProxyApiLogsSyncService {
 }
 
 /** Coerce a logs response body into an array of objects. */
-function toArray(body: unknown): Record<string, unknown>[] {
-  if (Array.isArray(body)) return body.filter((x) => x && typeof x === 'object') as Record<string, unknown>[];
-  if (body && typeof body === 'object') {
+function toArray(body: unknown): LogRow[] {
+  let raw: Record<string, unknown>[] = [];
+
+  if (Array.isArray(body)) {
+    raw = body.filter((x) => x && typeof x === 'object') as Record<string, unknown>[];
+  } else if (body && typeof body === 'object') {
     const o = body as Record<string, unknown>;
-    // Common envelopes: { logs: [...] } / { data: [...] } / { items: [...] }.
     for (const k of ['logs', 'data', 'items', 'results']) {
-      if (Array.isArray(o[k])) return o[k] as Record<string, unknown>[];
+      if (Array.isArray(o[k])) {
+        raw = (o[k] as unknown[]).filter((x) => x && typeof x === 'object') as Record<string, unknown>[];
+        break;
+      }
     }
   }
-  return [];
-}
-
-/** Map a log entry to a flat CSV-like row. Unknown/missing fields → ''. */
-function logRow(e: Record<string, unknown>): string[] {
-  return [
-    str(e.timestamp ?? e.created_at ?? e.time ?? e.date),
-    str(e.level ?? e.severity),
-    str(e.module ?? e.logger ?? e.source),
-    str(e.message ?? e.msg ?? e.text),
-    str(e.request_id ?? e.requestId ?? e.trace_id),
-  ];
+  //console.log(`###=== ${JSON.stringify(raw)}`)
+  // Приводим каждую запись строго к набору ключей из HEADER_ROW
+  return raw.map((item) => {
+    const row = {} as LogRow;
+    for (const key of HEADER_ROW) {
+      row[key] = item[key] ?? "";
+    }
+    return row;
+  });
 }
 
 function str(v: unknown): string {

@@ -43,6 +43,15 @@ export const tokenRoutes: FastifyPluginCallback = (app: FastifyInstance, _opts, 
     return reply.send({ data });
   });
 
+  // Detail (metadata + decrypted headers) — used by the edit modal to show the
+  // previously entered key/value rows. OWNER/ADMIN/DIRECTOR only (preHandler).
+  app.get('/api/v1/admin/tokens/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const data = await tokenService.getDetail(id);
+    if (!data) return reply.code(404).send({ error: 'not_found' });
+    return reply.send({ data });
+  });
+
   app.post('/api/v1/admin/tokens', async (req, reply) => {
     const parsed = tokenSchema.safeParse(req.body);
     if (!parsed.success) {

@@ -44,6 +44,19 @@ class ProxyApiClient {
     return this.request('GET', url, spec, { headers: finalHeaders });
   }
 
+  /**
+   * POST /auth/login — the body map (email/password from the email-token's
+   * mp_tokens.headers field) is sent as the JSON request body; HTTP headers are
+   * the static templates (Accept / Content-Type). Returns access_token on 200 so
+   * the caller can create an oAuth## token from it.
+   */
+  async login(body: Record<string, string>): Promise<ProxyApiResult> {
+    const { spec, url } = await this.resolve('auth_login');
+    if (!spec || !url) return this.unconfigured('auth_login');
+    const headers = await externalApiRepository.resolveHeaders(spec); // no {{token}}
+    return this.request('POST', url, spec, { headers, data: body });
+  }
+
   /** GET /logs?limit=N — latest log entries (Task 6). */
   async getLogs(headers: Record<string, string>, limit: number): Promise<ProxyApiResult> {
     const { spec, url } = await this.resolve('logs_list');

@@ -136,6 +136,26 @@ class TokenService {
     return decryptHeaders(row);
   }
 
+  /**
+   * Metadata + decrypted headers for one token (admin edit modal — shows the
+   * previously entered key/value rows). Returns an empty headers map when
+   * decryption fails (corrupt row) so the UI still opens.
+   */
+  async getDetail(id: string): Promise<(TokenMeta & { headers: Record<string, string> }) | null> {
+    const row = await postgres.one<TokenRow & CipherRow>(
+      'SELECT * FROM mp_tokens WHERE id = $1',
+      [id],
+    );
+    if (!row) return null;
+    let headers: Record<string, string> = {};
+    try {
+      headers = decryptHeaders(row);
+    } catch (err) {
+      log.warn({ err, id }, 'failed to decrypt headers for detail view');
+    }
+    return { ...toMeta(row), headers };
+  }
+
   async create(input: TokenInput, updatedBy?: string): Promise<TokenMeta> {
     const blob = cryptoService.encrypt(JSON.stringify(input.headers));
     const row = await postgres.one<TokenRow>(

@@ -61,12 +61,16 @@ interface FieldDef {
   password?: boolean;
 }
 
-// Default HTTP header keys per kind — pre-seeded into the "Заголовки" rows so
-// the request headers each MP expects (Authorization, Client-Id/Api-Key, …) are
-// filled in correctly. These headers are stored encrypted in mp_tokens.headers
-// and sent verbatim at request time. The user can edit / add extra header rows.
+// Default key/value rows pre-seeded into the "Заголовки / ключи" section per kind.
+// For wb/ozon/yandex these ARE the HTTP request headers (stored encrypted in
+// mp_tokens.headers, sent verbatim). For proxy_api the user creates an
+// "email-token" whose rows are the /auth/login body (email + password); the
+// validator logs in with them and auto-creates an oAuth## access-token row.
 const FIELD_DEFS: Record<string, FieldDef[]> = {
-  proxy_api: [{ key: 'Authorization', label: 'Authorization' }],
+  proxy_api: [
+    { key: 'email', label: 'Email (proxyAPI)' },
+    { key: 'password', label: 'Пароль (proxyAPI)', password: true },
+  ],
   wb: [{ key: 'Authorization', label: 'Authorization' }],
   yandex: [
     { key: 'Authorization', label: 'Authorization' },
@@ -149,15 +153,26 @@ export default function TokensPage() {
     setOpen(true);
   };
 
-  const openEdit = (t: TokenRow) => {
+  const openEdit = async (t: TokenRow) => {
     setEditing(t);
     form.resetFields();
+    // Load the token's decrypted headers so the previously entered key/value
+    // rows are shown (the list endpoint returns metadata only). Fetch before
+    // opening so the seed effect (below) doesn't wipe the loaded rows.
+    let headerRows: CredPair[] = [];
+    try {
+      const r = await api.get<{ data: { headers?: Record<string, string> } }>(`/admin/tokens/${t.id}`);
+      const h = r.data.data.headers ?? {};
+      headerRows = Object.entries(h).map(([key, value]) => ({ key, value }));
+    } catch {
+      message.error('Не удалось загрузить данные токена');
+    }
     form.setFieldsValue({
       kind: t.kind,
       label: t.label,
       access: [{ branch: t.access_branch ?? '', type: t.access_type ?? undefined }],
       expires_at: t.expires_at ? dayjs(t.expires_at) : null,
-      creds: [],
+      creds: headerRows,
     });
     setOpen(true);
   };

@@ -20,6 +20,13 @@
  * configErrorApp's own fallback port), or `app.listen` failing (EADDRINUSE,
  * handled by main()'s `.catch`).
  */
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+
+// ESM: __dirname недоступен, вычисляем вручную
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
 import { validateEnv } from './config/schema.js';
 
 async function bootstrap(): Promise<void> {
